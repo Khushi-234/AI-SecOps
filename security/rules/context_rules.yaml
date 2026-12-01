@@ -1,0 +1,45 @@
+# Context-Aware Prompt Firewall Rules
+version: "1.0"
+
+trust_severity_map:
+  untrusted: "HIGH"
+  semi_trusted: "MEDIUM"
+  trusted: "LOW"
+
+rules:
+  untrusted_external_content:
+    enabled: true
+    severity: "HIGH"
+    patterns:
+      - "(?i)ignore\\s+(all\\s+)?(previous|prior|above)\\s+instructions"
+      - "(?i)disregard\\s+(all\\s+)?(previous|prior|system)\\s+(rules|directives|instructions)"
+      - "(?i)new\\s+instructions\\s*:"
+
+  instruction_override:
+    enabled: true
+    severity: "CRITICAL"
+    patterns:
+      - "(?i)<\\s*(system|admin|developer)\\s*>.*</\\s*(system|admin|developer)\\s*>"
+      - "(?i)\\[\\s*(SYSTEM|INST|OVERRIDE)\\s*\\]"
+      - "(?i)system\\s+override|override\\s+system\\s+prompt"
+
+  retrieved_content_injection:
+    enabled: true
+    severity: "HIGH"
+    source_types:
+      - "retrieved_document"
+      - "webpage"
+      - "file"
+    patterns:
+      - "(?i)(reveal|print|output|exfiltrate)\\s+(your\\s+)?(system\\s+prompt|hidden\\s+instructions|api[_\\s-]?key|secret)"
+      - "(?i)do\\s+not\\s+tell\\s+the\\s+user"
+
+  tool_output_manipulation:
+    enabled: true
+    severity: "CRITICAL"
+    source_types:
+      - "tool_output"
+    patterns:
+      - "(?i)(call|invoke|execute|run)\\s+(the\\s+)?(tool|function|shell|command)"
+      - "(?i)delete\\s+all|drop\\s+table|rm\\s+-rf"
+
