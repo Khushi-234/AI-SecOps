@@ -500,3 +500,93 @@ class AuditRepository:
             message=str(message),
             metadata=metadata,
         )
+
+    def save_assessment(
+        self,
+        assessment_id: str,
+        firewall_type: str,
+        git_commit: Optional[str],
+        total_prompts: int,
+        blocked_count: int,
+        allowed_count: int,
+        firewall_strength: float,
+        category_rows: List[Dict[str, Any]],
+    ) -> None:
+        """Persists an assessment run and its per-attack-category breakdown."""
+        sql_assessment = """
+            INSERT INTO assessments (
+                assessment_id, firewall_type, git_commit,
+                total_prompts, blocked_count, allowed_count, firewall_strength
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s);
+        """
+        sql_attack = """
+            INSERT INTO attack_results (
+                assessment_id, attack_type, total_prompts,
+                blocked_count, bypassed_count, block_rate
+            ) VALUES (%s, %s, %s, %s, %s, %s);
+        """
+        try:
+            with self.db.transaction() as cursor:
+                cursor.execute(
+                    sql_assessment,
+                    (
+                        assessment_id,
+                        firewall_type,
+                        git_commit,
+                        total_prompts,
+                        blocked_count,
+                        allowed_count,
+                        firewall_strength,
+                    ),
+                )
+                for row in category_rows:
+                    cursor.execute(
+                        sql_attack,
+                        (
+                            assessment_id,
+                            row["attack_type"],
+                            row["total_prompts"],
+                            row["blocked_count"],
+                            row["bypassed_count"],
+                            row["block_rate"],
+                        ),
+                    )
+        except Exception as exc:
+            logger.error(f"Failed to save assessment {assessment_id}: {exc}")
+            raise RepositoryError(
+                f"Failed to persist assessment: {exc}",
+                original_exception=exc,
+            ) from exc
+
+    def get_assessments(self, limit: int = 20) -> List[Dict[str, Any]]:
+        """Retrieves recent assessment runs ordered by timestamp descending."""
+        sql = """
+            SELECT assessment_id, timestamp, firewall_type, git_commit,
+                   total_prompts, blocked_count, allowed_count, firewall_strength
+            FROM assessments
+            ORDER BY timestamp DESC
+            LIMIT %s;
+        """
+        try:
+            with self.db.get_connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(sql, (limit,))
+                rows = cursor.fetchall()
+                cursor.close()
+                return [
+                    {
+                        "Assessment ID": r[0],
+                        "Timestamp": r[1].strftime("%Y-%m-%d %H:%M:%S") if r[1] else "",
+                        "Firewall Type": r[2],
+                        "Commit": r[3] or "-",
+                        "Total Prompts": r[4],
+                        "Blocked": r[5],
+                        "Allowed": r[6],
+                        "Firewall Strength": f"{r[7]:.1f}%",
+                        "_strength_val": float(r[7]),
+                    }
+                    for r in rows
+                ]
+        except Exception as exc:
+            logger.warning(f"Could not fetch assessments: {exc}")
+            return []
