@@ -42,14 +42,7 @@ class ModelCapability(str, Enum):
     LONG_CONTEXT = "long_context"
 
 
-class PromptSegment(BaseModel):
-    """Individual prompt segment with application-assigned provenance and trust."""
-
-    content: str
-    source_type: SourceType = SourceType.USER_INPUT
-    trust_level: TrustLevel = TrustLevel.UNTRUSTED
-    contains_external_content: bool = False
-
+from security.prompt_segments import PromptSegment 
 
 class PromptSecurityContext(BaseModel):
     """

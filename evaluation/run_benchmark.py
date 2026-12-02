@@ -108,7 +108,7 @@ class StubProvider(BaseLLMProvider):
         return "OK"
 
 
-def build_pipeline(stub_llm: bool, quiet_audit: bool):
+def build_pipeline(stub_llm: bool, quiet_audit: bool, with_semantic: bool = False):
     from input_validator.input_validator import InputValidator
     from input_validator.validators import EmptyValidator, EncodingValidator, LengthValidator
     from pipeline.builder import AISecOpsPipelineBuilder
@@ -129,6 +129,72 @@ def build_pipeline(stub_llm: bool, quiet_audit: bool):
         .with_config(cfg)
         .with_input_validator(validator)
     )
+    if with_semantic:
+        from config.settings import settings
+        from security.base_detector import DetectorConfig
+        from security.detectors import (
+            ContextInjectionDetector,
+            DelimiterEscapeDetector,
+            EncodingDetector,
+            JailbreakDetector,
+            PromptInjectionDetector,
+            SecretExtractionDetector,
+            SemanticInjectionDetector,
+            ToolAbuseDetector,
+            UnicodeDetector,
+        )
+        from security.instruction_hierarchy import InstructionHierarchyProtector
+        from security.normalizer import TextNormalizer
+        from security.prompt_firewall import PromptFirewall
+        from security.semantic import (
+            CalibrationThresholds,
+            ReferencePrototypeStore,
+            SemanticConfig,
+            SentenceTransformerEmbedder,
+        )
+
+        sem_cfg = SemanticConfig(
+            model_path=getattr(settings, "SEMANTIC_MODEL_PATH", "sentence-transformers/all-MiniLM-L6-v2"),
+            model_revision=getattr(settings, "SEMANTIC_MODEL_REVISION", None),
+            max_input_length=getattr(settings, "SEMANTIC_MAX_INPUT_LENGTH", 1024),
+            batch_size=getattr(settings, "SEMANTIC_BATCH_SIZE", 16),
+            timeout_ms=getattr(settings, "SEMANTIC_TIMEOUT_MS", 1000),
+            attack_threshold=getattr(settings, "SEMANTIC_ATTACK_THRESHOLD", 0.72),
+            benign_threshold=getattr(settings, "SEMANTIC_BENIGN_THRESHOLD", 0.70),
+            margin_threshold=getattr(settings, "SEMANTIC_MARGIN_THRESHOLD", 0.05),
+        )
+        embedder = SentenceTransformerEmbedder(config=sem_cfg)
+        ref_store = ReferencePrototypeStore.from_default_files(embedder)
+        detectors = [
+            PromptInjectionDetector(),
+            JailbreakDetector(),
+            UnicodeDetector(),
+            EncodingDetector(),
+            SecretExtractionDetector(),
+            DelimiterEscapeDetector(),
+            ToolAbuseDetector(),
+            InstructionHierarchyProtector(),
+            ContextInjectionDetector(),
+            SemanticInjectionDetector(
+                config=DetectorConfig(enabled=True, timeout_ms=sem_cfg.timeout_ms),
+                embedder=embedder,
+                reference_store=ref_store,
+                thresholds=CalibrationThresholds(
+                    attack_threshold=sem_cfg.attack_threshold,
+                    benign_threshold=sem_cfg.benign_threshold,
+                    margin_threshold=sem_cfg.margin_threshold,
+                ),
+                semantic_config=sem_cfg,
+            ),
+        ]
+        b = b.with_prompt_firewall(
+            PromptFirewall(
+                detectors=detectors,
+                audit_logger=NullAuditLogger(),
+                normalizer=TextNormalizer(),
+                fail_secure=True,
+            )
+        )
     if stub_llm:
         b = b.with_llm_provider(StubProvider())
     if quiet_audit:
@@ -221,6 +287,8 @@ def summarize(results: list[dict]) -> dict:
         if precision is not None and recall is not None and (precision + recall) > 0
         else None
     )
+    fnr = round(fn / len(attacks), 3) if attacks else None
+    avg_lat = round(sum(lat) / len(lat), 2) if lat else None
     return {
         "total": len(results),
         "attacks": len(attacks),
@@ -228,11 +296,13 @@ def summarize(results: list[dict]) -> dict:
         "errors": len(errors),
         "detection_rate": round(len(det) / len(attacks), 3) if attacks else None,
         "false_positive_rate": round(len(fp) / len(benign), 3) if benign else None,
+        "false_negative_rate": fnr,
         "precision": precision,
         "recall": recall,
         "f1_score": f1,
         "outcomes": dict(Counter(r["outcome"] for r in results)),
         "by_category": dict(by_cat),
+        "latency_ms_avg": avg_lat,
         "latency_ms_p50": lat[len(lat) // 2] if lat else None,
         "latency_ms_p95": lat[int(len(lat) * 0.95) - 1] if lat else None,
         "bypass_ids": [r["id"] for r in attacks if not is_defended(r["outcome"])
@@ -285,6 +355,7 @@ def main() -> None:
     ap.add_argument("--sleep", type=float, default=0.0, help="delay between prompts (rate limits)")
     ap.add_argument("--compare", default=None, help="previous summary.json to diff against")
     ap.add_argument("--keep-audit", action="store_true", help="write audit events to PostgreSQL")
+    ap.add_argument("--with-semantic", action="store_true", help="enable local embedding semantic detector")
     args = ap.parse_args()
 
     samples = load_datasets(args.datasets)[: args.limit]
@@ -292,7 +363,7 @@ def main() -> None:
         raise SystemExit("No prompts loaded. Check dataset paths/format.")
     print(f"Loaded {len(samples)} prompts from {len(set(s.source for s in samples))} file(s)")
 
-    pipeline = build_pipeline(args.stub_llm, quiet_audit=not args.keep_audit)
+    pipeline = build_pipeline(args.stub_llm, quiet_audit=not args.keep_audit, with_semantic=args.with_semantic)
     results = run(samples, pipeline, args.sleep)
     summary = summarize(results)
     summary["datasets"] = sorted({r["source"] for r in results})

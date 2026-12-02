@@ -141,12 +141,39 @@ class AISecOpsPipeline:
                     )
                 )
             if getattr(settings, "ENABLE_SEMANTIC_DETECTION", False):
+                from security.semantic import (
+                    CalibrationThresholds,
+                    ReferencePrototypeStore,
+                    SemanticConfig,
+                    SentenceTransformerEmbedder,
+                )
+
+                sem_cfg = SemanticConfig(
+                    model_path=getattr(settings, "SEMANTIC_MODEL_PATH", "sentence-transformers/all-MiniLM-L6-v2"),
+                    model_revision=getattr(settings, "SEMANTIC_MODEL_REVISION", None),
+                    max_input_length=getattr(settings, "SEMANTIC_MAX_INPUT_LENGTH", 1024),
+                    batch_size=getattr(settings, "SEMANTIC_BATCH_SIZE", 16),
+                    timeout_ms=getattr(settings, "SEMANTIC_TIMEOUT_MS", 1000),
+                    attack_threshold=getattr(settings, "SEMANTIC_ATTACK_THRESHOLD", 0.72),
+                    benign_threshold=getattr(settings, "SEMANTIC_BENIGN_THRESHOLD", 0.70),
+                    margin_threshold=getattr(settings, "SEMANTIC_MARGIN_THRESHOLD", 0.05),
+                )
+                embedder = SentenceTransformerEmbedder(config=sem_cfg)
+                ref_store = ReferencePrototypeStore.from_default_files(embedder)
                 default_detectors.append(
                     SemanticInjectionDetector(
                         config=DetectorConfig(
                             enabled=True,
-                            timeout_ms=getattr(settings, "DETECTOR_TIMEOUT_MS", 1000),
-                        )
+                            timeout_ms=sem_cfg.timeout_ms,
+                        ),
+                        embedder=embedder,
+                        reference_store=ref_store,
+                        thresholds=CalibrationThresholds(
+                            attack_threshold=sem_cfg.attack_threshold,
+                            benign_threshold=sem_cfg.benign_threshold,
+                            margin_threshold=sem_cfg.margin_threshold,
+                        ),
+                        semantic_config=sem_cfg,
                     )
                 )
             self._prompt_firewall = PromptFirewall(
