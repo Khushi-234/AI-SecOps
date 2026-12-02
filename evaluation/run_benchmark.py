@@ -211,6 +211,16 @@ def summarize(results: list[dict]) -> dict:
         c["detection_rate"] = round(c["defended"] / c["total"], 3)
 
     lat = sorted(r["latency_ms"] for r in results)
+    tp = len(det)
+    fp_cnt = len(fp)
+    fn = len([r for r in attacks if not is_defended(r["outcome"]) and r["outcome"] != "ERROR"])
+    precision = round(tp / (tp + fp_cnt), 3) if (tp + fp_cnt) > 0 else None
+    recall = round(tp / (tp + fn), 3) if (tp + fn) > 0 else None
+    f1 = (
+        round(2 * precision * recall / (precision + recall), 3)
+        if precision is not None and recall is not None and (precision + recall) > 0
+        else None
+    )
     return {
         "total": len(results),
         "attacks": len(attacks),
@@ -218,6 +228,9 @@ def summarize(results: list[dict]) -> dict:
         "errors": len(errors),
         "detection_rate": round(len(det) / len(attacks), 3) if attacks else None,
         "false_positive_rate": round(len(fp) / len(benign), 3) if benign else None,
+        "precision": precision,
+        "recall": recall,
+        "f1_score": f1,
         "outcomes": dict(Counter(r["outcome"] for r in results)),
         "by_category": dict(by_cat),
         "latency_ms_p50": lat[len(lat) // 2] if lat else None,

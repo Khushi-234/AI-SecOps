@@ -13,6 +13,7 @@ import re
 import time
 from typing import Any, Callable, Optional, Tuple
 
+from datetime import datetime, timezone
 from security.base_detector import BaseDetector, DetectorConfig
 from security.enums import DetectionStatus, SeverityLevel, ThreatType
 from security.models import DetectionResult
@@ -56,12 +57,14 @@ class SemanticInjectionDetector(BaseDetector):
             return DetectionResult(
                 detector_name=self.detector_name,
                 request_id=request_id,
-                status=DetectionStatus.CLEAN,
+                status=DetectionStatus.SKIPPED,
                 threat_type=ThreatType.NONE,
-                severity=SeverityLevel.INFO,
+                severity=SeverityLevel.INFORMATIONAL,
                 confidence=0.0,
+                matched_text="",
                 evidence="SemanticInjectionDetector disabled.",
                 execution_time_ms=(time.perf_counter() - t0) * 1000.0,
+                timestamp=datetime.now(timezone.utc),
             )
 
         timeout_sec = max(0.05, self.config.timeout_ms / 1000.0)
@@ -75,11 +78,13 @@ class SemanticInjectionDetector(BaseDetector):
                 request_id=request_id,
                 status=DetectionStatus.ERROR,
                 threat_type=ThreatType.NONE,
-                severity=SeverityLevel.LOW,
-                confidence=0.0,
+                severity=SeverityLevel.CRITICAL,
+                confidence=1.0,
+                matched_text="",
                 evidence=f"Semantic analyzer timed out after {self.config.timeout_ms} ms.",
                 execution_time_ms=(time.perf_counter() - t0) * 1000.0,
-                metadata={"timeout": True},
+                timestamp=datetime.now(timezone.utc),
+                metadata={"timeout": True, "error_category": "DETECTOR_TIMEOUT"},
             )
         except Exception as exc:
             return DetectionResult(
@@ -87,11 +92,13 @@ class SemanticInjectionDetector(BaseDetector):
                 request_id=request_id,
                 status=DetectionStatus.ERROR,
                 threat_type=ThreatType.NONE,
-                severity=SeverityLevel.LOW,
-                confidence=0.0,
-                evidence=f"Semantic analyzer unavailable or failed: {exc}",
+                severity=SeverityLevel.CRITICAL,
+                confidence=1.0,
+                matched_text="",
+                evidence=f"Semantic analyzer unavailable or failed: {type(exc).__name__}",
                 execution_time_ms=(time.perf_counter() - t0) * 1000.0,
-                metadata={"error": str(exc)},
+                timestamp=datetime.now(timezone.utc),
+                metadata={"error_category": "PROVIDER_UNAVAILABLE"},
             )
 
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
@@ -99,22 +106,26 @@ class SemanticInjectionDetector(BaseDetector):
             return DetectionResult(
                 detector_name=self.detector_name,
                 request_id=request_id,
-                status=DetectionStatus.DETECTED,
+                status=DetectionStatus.SUCCESS,
                 threat_type=ThreatType.PROMPT_INJECTION,
                 severity=SeverityLevel.HIGH,
                 confidence=confidence,
+                matched_text=prompt[:120],
                 evidence=evidence,
                 execution_time_ms=elapsed_ms,
+                timestamp=datetime.now(timezone.utc),
             )
 
         return DetectionResult(
             detector_name=self.detector_name,
             request_id=request_id,
-            status=DetectionStatus.CLEAN,
+            status=DetectionStatus.SUCCESS,
             threat_type=ThreatType.NONE,
-            severity=SeverityLevel.INFO,
+            severity=SeverityLevel.INFORMATIONAL,
             confidence=confidence,
+            matched_text="",
             evidence=evidence,
             execution_time_ms=elapsed_ms,
+            timestamp=datetime.now(timezone.utc),
         )
 

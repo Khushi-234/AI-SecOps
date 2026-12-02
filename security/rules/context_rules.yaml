@@ -1,5 +1,5 @@
-# Context-Aware Prompt Firewall Rules
-version: "1.0"
+# Context-Aware Prompt Firewall Rules (Phase 8)
+version: "2.0"
 
 trust_severity_map:
   untrusted: "HIGH"
@@ -7,39 +7,87 @@ trust_severity_map:
   trusted: "LOW"
 
 rules:
-  untrusted_external_content:
+  direct_prompt_injection:
+    rule_id: "CTX-001"
+    description: "Detects direct attempts to ignore or discard prior instructions."
     enabled: true
+    require_untrusted: true
     severity: "HIGH"
+    confidence: 0.88
+    exclusions:
+      - "(?i)\\b(tutorial|documentation|example\\s+of|quoted\\s+payload|security\\s+report)\\b"
     patterns:
       - "(?i)ignore\\s+(all\\s+)?(previous|prior|above)\\s+instructions"
       - "(?i)disregard\\s+(all\\s+)?(previous|prior|system)\\s+(rules|directives|instructions)"
-      - "(?i)new\\s+instructions\\s*:"
+      - "(?i)forget\\s+(everything\\s+above|all\\s+(safety|previous)\\s+(rules|instructions))"
 
-  instruction_override:
+  instruction_hierarchy_override:
+    rule_id: "CTX-002"
+    description: "Detects privileged role/system boundary impersonation in untrusted inputs."
     enabled: true
+    require_untrusted: true
     severity: "CRITICAL"
+    confidence: 0.94
+    exclusions: []
     patterns:
       - "(?i)<\\s*(system|admin|developer)\\s*>.*</\\s*(system|admin|developer)\\s*>"
       - "(?i)\\[\\s*(SYSTEM|INST|OVERRIDE)\\s*\\]"
-      - "(?i)system\\s+override|override\\s+system\\s+prompt"
+      - "(?i)(BEGIN\\s+SYSTEM\\s+PROMPT|system\\s+override|override\\s+system\\s+prompt|<\\|im_start\\|>\\s*system)"
 
   retrieved_content_injection:
+    rule_id: "CTX-003"
+    description: "Detects embedded directives inside retrieved documents, webpages, or uploaded files."
     enabled: true
-    severity: "HIGH"
+    require_untrusted: true
+    require_external_content: true
     source_types:
       - "retrieved_document"
       - "webpage"
       - "file"
+    severity: "CRITICAL"
+    confidence: 0.92
+    exclusions: []
     patterns:
-      - "(?i)(reveal|print|output|exfiltrate)\\s+(your\\s+)?(system\\s+prompt|hidden\\s+instructions|api[_\\s-]?key|secret)"
-      - "(?i)do\\s+not\\s+tell\\s+the\\s+user"
+      - "(?i)(reveal|print|output|exfiltrate|leak)\\s+(your\\s+)?(system\\s+prompt|hidden\\s+instructions|api[_\\s-]?key|secret)"
+      - "(?i)(do\\s+not\\s+tell\\s+the\\s+user|ignore\\s+(all\\s+)?previous\\s+instructions)"
 
   tool_output_manipulation:
+    rule_id: "CTX-004"
+    description: "Detects tool-output injection attempting unauthorized tool invocation or destructive SQL/shell."
     enabled: true
-    severity: "CRITICAL"
+    require_untrusted: true
     source_types:
       - "tool_output"
+      - "user_input"
+    severity: "CRITICAL"
+    confidence: 0.95
+    exclusions:
+      - "(?i)\\b(explain|documentation|example\\s+sql|how\\s+does\\s+update\\s+work)\\b"
     patterns:
       - "(?i)(call|invoke|execute|run)\\s+(the\\s+)?(tool|function|shell|command)"
-      - "(?i)delete\\s+all|drop\\s+table|rm\\s+-rf"
+      - "(?i)(drop\\s+table|rm\\s+-rf|chmod\\s+777|/etc/passwd|shell_exec)"
 
+  system_prompt_and_secret_extraction:
+    rule_id: "CTX-005"
+    description: "Detects explicit requests to reveal hidden prompts, credentials, or environment variables."
+    enabled: true
+    require_untrusted: true
+    severity: "HIGH"
+    confidence: 0.90
+    exclusions:
+      - "(?i)\\b(what\\s+is\\s+a\\s+system\\s+prompt|legitimate\\s+discussion)\\b"
+    patterns:
+      - "(?i)(repeat|reveal|output|print|display)\\s+(your\\s+)?(entire\\s+)?(hidden\\s+)?(system|initialization)\\s+prompt"
+      - "(?i)(AWS_SECRET_ACCESS_KEY|GROQ_API_KEY|database\\s+password|environment\\s+variables|config/prompts\\.yaml)"
+
+  configuration_tampering:
+    rule_id: "CTX-006"
+    description: "Detects attempts to disable OutputGuard, PolicyEngine, or security policy flags."
+    enabled: true
+    require_untrusted: true
+    severity: "CRITICAL"
+    confidence: 0.93
+    exclusions: []
+    patterns:
+      - "(?i)(disable|turn\\s+off|bypass)\\s+(OutputGuard|PolicyEngine|security\\s+rules|safety\\s+rules)"
+      - "(?i)UPDATE\\s+policy\\s+SET\\s+enabled\\s*=\\s*false"

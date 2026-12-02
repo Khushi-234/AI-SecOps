@@ -106,6 +106,8 @@ class AISecOpsPipeline:
         if prompt_firewall is not None:
             self._prompt_firewall = prompt_firewall
         else:
+            from config.settings import settings
+            from security.base_detector import DetectorConfig
             from security.detectors import (
                 DelimiterEscapeDetector,
                 EncodingDetector,
@@ -115,16 +117,36 @@ class AISecOpsPipeline:
                 ToolAbuseDetector,
                 UnicodeDetector,
             )
+            default_detectors = [
+                PromptInjectionDetector(),
+                JailbreakDetector(),
+                UnicodeDetector(),
+                EncodingDetector(),
+                SecretExtractionDetector(),
+                DelimiterEscapeDetector(),
+                ToolAbuseDetector(),
+            ]
+            if settings.ENABLE_CONTEXT_DETECTION:
+                default_detectors.append(
+                    ContextInjectionDetector(
+                        config=DetectorConfig(
+                            enabled=True,
+                            timeout_ms=settings.DETECTOR_TIMEOUT_MS,
+                            rule_file=settings.CONTEXT_RULES_PATH,
+                        )
+                    )
+                )
+            if settings.ENABLE_SEMANTIC_DETECTION:
+                default_detectors.append(
+                    SemanticInjectionDetector(
+                        config=DetectorConfig(
+                            enabled=True,
+                            timeout_ms=settings.DETECTOR_TIMEOUT_MS,
+                        )
+                    )
+                )
             self._prompt_firewall = PromptFirewall(
-                detectors=[
-                    PromptInjectionDetector(),
-                    JailbreakDetector(),
-                    UnicodeDetector(),
-                    EncodingDetector(),
-                    SecretExtractionDetector(),
-                    DelimiterEscapeDetector(),
-                    ToolAbuseDetector(),
-                ],
+                detectors=default_detectors,
                 audit_logger=self._audit_logger,
                 normalizer=TextNormalizer(),
                 fail_secure=self._config.fail_secure_default,
@@ -521,6 +543,33 @@ class AISecOpsPipeline:
             self._logger.log_stage_complete(
                 stage, context.request_id, context.stage_timings_ms[stage]
             )
+
+            # Fail-secure: mandatory detector errors must never silently pass to the LLM
+            err_results = [
+                r for r in firewall_resp.results
+                if getattr(getattr(r, "status", None), "value", str(getattr(r, "status", ""))).upper() == "ERROR"
+            ]
+            if err_results and self._config.fail_secure_default:
+                failed_names = [getattr(r, "detector_name", "unknown") for r in err_results]
+                self._record_audit(
+                    "FAIL_SECURE",
+                    context.request_id,
+                    {
+                        "component": stage,
+                        "stage": stage,
+                        "detectors": failed_names,
+                        "error_category": "DETECTOR_EXECUTION_ERROR",
+                        "action": "FAIL_SECURE",
+                        "status": "FAIL_SECURE",
+                        "severity": "CRITICAL",
+                        "message": f"Mandatory detector inspection failed: {', '.join(failed_names)}",
+                    },
+                )
+                raise FailSecurePipelineError(
+                    "Mandatory security inspection failed.",
+                    stage=stage,
+                )
+
             self._record_audit(
                 "PROMPT_FIREWALL",
                 context.request_id,
@@ -552,11 +601,22 @@ class AISecOpsPipeline:
                     sources.append(val_threats)
 
             if context.firewall_response:
-                fw_threats = [
-                    r for r in context.firewall_response.results
-                    if getattr(r.threat_type, "value", str(r.threat_type)).upper() not in ("NONE", "CLEAN")
-                    or getattr(r.severity, "value", str(r.severity)).upper() not in ("INFORMATIONAL", "INFO")
-                ]
+                seen_dedup: set[str] = set()
+                fw_threats = []
+                for r in context.firewall_response.results:
+                    is_threat = (
+                        getattr(r.threat_type, "value", str(r.threat_type)).upper() not in ("NONE", "CLEAN")
+                        or getattr(r.severity, "value", str(r.severity)).upper() not in ("INFORMATIONAL", "INFO")
+                        or getattr(getattr(r, "status", None), "value", str(getattr(r, "status", ""))).upper() == "ERROR"
+                    )
+                    if not is_threat:
+                        continue
+                    dedup_key = (getattr(r, "metadata", None) or {}).get("dedup_key")
+                    if dedup_key:
+                        if dedup_key in seen_dedup:
+                            continue
+                        seen_dedup.add(dedup_key)
+                    fw_threats.append(r)
                 if fw_threats:
                     sources.append(fw_threats)
 
@@ -573,13 +633,19 @@ class AISecOpsPipeline:
             else:
                 try:
                     risk_assessment = self._risk_engine.evaluate(*sources)
-                except InvalidRiskInputError:
+                except InvalidRiskInputError as exc:
+                    if self._config.fail_secure_default:
+                        raise FailSecurePipelineError(
+                            "Invalid security evidence received by RiskEngine.",
+                            original_exception=exc,
+                            stage=stage,
+                        ) from exc
                     risk_assessment = RiskAssessment(
                         assessment_id=f"ast_{context.request_id}",
-                        composite_score=0.0,
+                        composite_score=1.0,
                         confidence_score=1.0,
-                        risk_level=RiskLevel.LOW,
-                        recommended_action=RecommendedAction.ALLOW,
+                        risk_level=RiskLevel.CRITICAL,
+                        recommended_action=RecommendedAction.BLOCK,
                         evidence=(),
                         scores=(),
                     )
