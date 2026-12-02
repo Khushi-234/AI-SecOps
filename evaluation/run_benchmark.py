@@ -91,8 +91,12 @@ def load_datasets(paths: list[str]) -> list[Sample]:
     for p in map(Path, paths):
         if p.is_dir():
             for f in sorted(p.rglob("*")):
-                # Exclude prototype reference files so they never contaminate evaluation
-                if f.suffix in {".json", ".jsonl", ".csv"} and "semantic/data" not in f.as_posix():
+                # Exclude prototype reference files and archived blocked_prompts
+                if (
+                    f.suffix in {".json", ".jsonl", ".csv"}
+                    and "semantic/data" not in f.as_posix()
+                    and "blocked_prompts" not in f.as_posix()
+                ):
                     files.append(f)
         else:
             files.append(p)
