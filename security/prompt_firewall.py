@@ -142,6 +142,16 @@ class PromptFirewall:
             raise FirewallError(f"Normalizer failed unexpectedly: {e}") from e
 
         request_id = context.get("request_id", "unknown") if context else "unknown"
+        detector_context: dict[str, Any] = dict(context) if context else {}
+        if security_context is not None:
+            detector_context["security_context"] = security_context
+            segs = getattr(security_context, "segments", None)
+            if segs:
+                norm_segs = []
+                for seg in segs:
+                    seg_norm = self._normalizer.normalize_text(seg.content).normalized_text
+                    norm_segs.append(seg.model_copy(update={"content": seg_norm}))
+                detector_context["segments"] = norm_segs
         results: list[DetectionResult] = []
 
         # Execute every detector sequentially
@@ -216,8 +226,8 @@ class PromptFirewall:
             request_id=request_id,
             detector_name=detector.detector_name,
             threat_type=ThreatType.NONE,
-            severity=SeverityLevel.INFORMATIONAL,
-            confidence=0.0,
+            severity=SeverityLevel.CRITICAL,
+            confidence=1.0,
             matched_text="",
             evidence=f"Detector error occurred during execution: {error}",
             execution_time_ms=elapsed_time_ms,

@@ -299,7 +299,7 @@ class RuleBasedDetector(BaseDetector):
             compiled_patterns = []
             for pat_str in patterns_list:
                 try:
-                    compiled_patterns.append(re.compile(pat_str))
+                    compiled_patterns.append(re.compile(pat_str, re.IGNORECASE))
                 except re.error as e:
                     raise RuleLoadingError(
                         f"Regex compilation failure in rule {rule_def['rule_id']} for pattern '{pat_str}': {e}"

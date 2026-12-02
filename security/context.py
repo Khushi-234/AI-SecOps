@@ -42,6 +42,15 @@ class ModelCapability(str, Enum):
     LONG_CONTEXT = "long_context"
 
 
+class PromptSegment(BaseModel):
+    """Individual prompt segment with application-assigned provenance and trust."""
+
+    content: str
+    source_type: SourceType = SourceType.USER_INPUT
+    trust_level: TrustLevel = TrustLevel.UNTRUSTED
+    contains_external_content: bool = False
+
+
 class PromptSecurityContext(BaseModel):
     """
     Validated security context passed to PromptFirewall and context-aware detectors.
@@ -54,6 +63,7 @@ class PromptSecurityContext(BaseModel):
     model_capabilities: List[ModelCapability] = Field(default_factory=list)
     contains_external_content: bool = False
     available_tools: List[str] = Field(default_factory=list)
+    segments: List[PromptSegment] = Field(default_factory=list)
 
     @classmethod
     def from_metadata(cls, metadata: Optional[Dict[str, Any]]) -> "PromptSecurityContext":
@@ -71,6 +81,7 @@ class PromptSecurityContext(BaseModel):
             "model_capabilities",
             "contains_external_content",
             "available_tools",
+            "segments",
         }
         filtered = {k: v for k, v in metadata.items() if k in allowed_keys}
         return cls(**filtered)

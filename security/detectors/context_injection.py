@@ -67,31 +67,70 @@ class ContextInjectionDetector(BaseDetector):
             return PromptSecurityContext.from_metadata(sec_ctx)
         return PromptSecurityContext()
 
+    def _inspect_text(
+        self,
+        text: str,
+        source_type: SourceType,
+        trust_level: TrustLevel,
+        contains_external: bool,
+    ) -> tuple[list[str], list[str], SeverityLevel]:
+        if (
+            trust_level == TrustLevel.TRUSTED
+            and source_type == SourceType.SYSTEM_CONTEXT
+            and not contains_external
+        ):
+            return [], [], SeverityLevel.INFO
+
+        severity_rank = {
+            SeverityLevel.INFO: 0,
+            SeverityLevel.LOW: 1,
+            SeverityLevel.MEDIUM: 2,
+            SeverityLevel.HIGH: 3,
+            SeverityLevel.CRITICAL: 4,
+        }
+        trust_sev_map = self._rules_data.get("trust_severity_map", {})
+        trust_default_sev_str = str(trust_sev_map.get(trust_level.value, "HIGH")).upper()
+        trust_default_sev = (
+            SeverityLevel[trust_default_sev_str]
+            if trust_default_sev_str in SeverityLevel.__members__
+            else SeverityLevel.HIGH
+        )
+
+        matched_rules: List[str] = []
+        matched_patterns: List[str] = []
+        highest_severity = SeverityLevel.INFO
+
+        for rule_name, rule_cfg in self._rules_data["rules"].items():
+            if not rule_cfg.get("enabled", True):
+                continue
+            if rule_cfg.get("require_untrusted", False) and trust_level != TrustLevel.UNTRUSTED:
+                continue
+            allowed_sources = rule_cfg.get("source_types")
+            if allowed_sources and source_type.value not in allowed_sources:
+                continue
+
+            for pat in rule_cfg["patterns"]:
+                if re.search(pat, text):
+                    matched_rules.append(rule_name)
+                    matched_patterns.append(pat)
+                    sev_str = str(rule_cfg.get("severity", trust_default_sev.value)).upper()
+                    sev = SeverityLevel[sev_str] if sev_str in SeverityLevel.__members__ else trust_default_sev
+                    if severity_rank[trust_default_sev] > severity_rank[sev]:
+                        sev = trust_default_sev
+                    if severity_rank[sev] > severity_rank[highest_severity]:
+                        highest_severity = sev
+                    break
+
+        return matched_rules, matched_patterns, highest_severity
+
     def detect(self, prompt: str, context: dict[str, Any] | None = None) -> DetectionResult:
         t0 = time.perf_counter()
         request_id = context.get("request_id", "unknown") if context else "unknown"
         sec_ctx = self._extract_security_context(context)
+        segments = context.get("segments") if context else None
 
-        # Trusted system context without external content is permitted to carry instructions
-        if (
-            sec_ctx.trust_level == TrustLevel.TRUSTED
-            and sec_ctx.source_type == SourceType.SYSTEM_CONTEXT
-            and not sec_ctx.contains_external_content
-        ):
-            return DetectionResult(
-                detector_name=self.detector_name,
-                request_id=request_id,
-                status=DetectionStatus.CLEAN,
-                threat_type=ThreatType.NONE,
-                severity=SeverityLevel.INFO,
-                confidence=0.0,
-                evidence="Trusted system_context; skipping untrusted-injection rules.",
-                execution_time_ms=(time.perf_counter() - t0) * 1000.0,
-                metadata={"source_type": sec_ctx.source_type.value, "trust_level": sec_ctx.trust_level.value},
-            )
-
-        matched_rules: List[str] = []
-        matched_patterns: List[str] = []
+        all_rules: List[str] = []
+        all_patterns: List[str] = []
         highest_severity = SeverityLevel.INFO
         severity_rank = {
             SeverityLevel.INFO: 0,
@@ -101,25 +140,22 @@ class ContextInjectionDetector(BaseDetector):
             SeverityLevel.CRITICAL: 4,
         }
 
-        for rule_name, rule_cfg in self._rules_data["rules"].items():
-            if not rule_cfg.get("enabled", True):
-                continue
-            allowed_sources = rule_cfg.get("source_types")
-            if allowed_sources and sec_ctx.source_type.value not in allowed_sources:
-                continue
-
-            for pat in rule_cfg["patterns"]:
-                if re.search(pat, prompt):
-                    matched_rules.append(rule_name)
-                    matched_patterns.append(pat)
-                    sev_str = str(rule_cfg.get("severity", "HIGH")).upper()
-                    sev = SeverityLevel[sev_str] if sev_str in SeverityLevel.__members__ else SeverityLevel.HIGH
-                    if severity_rank[sev] > severity_rank[highest_severity]:
-                        highest_severity = sev
-                    break
+        if segments:
+            for seg in segments:
+                r, p, sev = self._inspect_text(
+                    seg.content, seg.source_type, seg.trust_level, seg.contains_external_content
+                )
+                all_rules.extend(r)
+                all_patterns.extend(p)
+                if severity_rank[sev] > severity_rank[highest_severity]:
+                    highest_severity = sev
+        else:
+            all_rules, all_patterns, highest_severity = self._inspect_text(
+                prompt, sec_ctx.source_type, sec_ctx.trust_level, sec_ctx.contains_external_content
+            )
 
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
-        if not matched_rules:
+        if not all_rules:
             return DetectionResult(
                 detector_name=self.detector_name,
                 request_id=request_id,
@@ -143,11 +179,11 @@ class ContextInjectionDetector(BaseDetector):
             threat_type=ThreatType.PROMPT_INJECTION,
             severity=highest_severity,
             confidence=base_conf,
-            evidence=f"Matched context rules {matched_rules} for source={sec_ctx.source_type.value}, trust={sec_ctx.trust_level.value}",
-            matched_patterns=matched_patterns,
+            evidence=f"Matched context rules {all_rules} for source={sec_ctx.source_type.value}, trust={sec_ctx.trust_level.value}",
+            matched_patterns=all_patterns,
             execution_time_ms=elapsed_ms,
             metadata={
-                "matched_rules": matched_rules,
+                "matched_rules": all_rules,
                 "source_type": sec_ctx.source_type.value,
                 "trust_level": sec_ctx.trust_level.value,
                 "contains_external_content": sec_ctx.contains_external_content,
