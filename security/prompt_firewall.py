@@ -107,7 +107,10 @@ class PromptFirewall:
         self._fail_secure = fail_secure
 
     def inspect_prompt(
-        self, prompt: str, context: dict[str, Any] | None = None
+        self,
+        prompt: str,
+        context: dict[str, Any] | None = None,
+        security_context: Any | None = None,
     ) -> FirewallResponse:
         """
         Inspects a prompt string by executing the full validation pipeline.
