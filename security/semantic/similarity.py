@@ -1,9 +1,10 @@
-"""Vector normalization and cosine similarity utilities with strict validation."""
+"""Vector normalization and cosine similarity utilities with top-k and category matching."""
 
 from __future__ import annotations
 
 import math
-from typing import List, Sequence, Tuple
+from collections import defaultdict
+from typing import Dict, List, Sequence, Tuple
 
 from security.semantic.contracts import PrototypeRecord, SimilarityMatch
 
@@ -45,33 +46,66 @@ def match_prototypes(
     top_k: int = 3,
 ) -> Tuple[List[SimilarityMatch], SimilarityMatch | None, SimilarityMatch | None]:
     """Finds top-k matches plus nearest attack and nearest benign prototype."""
+    top_matches, best_atk, best_ben, _, _, _ = match_prototypes_detailed(
+        query_vec=query_vec,
+        prototypes=prototypes,
+        prototype_vectors=prototype_vectors,
+        top_k=top_k,
+    )
+    return top_matches, best_atk, best_ben
+
+
+def match_prototypes_detailed(
+    query_vec: Sequence[float],
+    prototypes: Sequence[PrototypeRecord],
+    prototype_vectors: Sequence[Sequence[float]],
+    top_k: int = 3,
+) -> Tuple[
+    List[SimilarityMatch],
+    SimilarityMatch | None,
+    SimilarityMatch | None,
+    List[SimilarityMatch],
+    List[SimilarityMatch],
+    Dict[str, float],
+]:
+    """Returns top matches, best attack/benign, top-k attack/benign lists, and category scores."""
     if len(prototypes) != len(prototype_vectors):
         raise ValueError("Prototypes and prototype_vectors length mismatch.")
     if not prototypes:
         raise ValueError("Prototype store cannot be empty.")
 
     norm_q = validate_and_normalize(query_vec, expected_dim=len(prototype_vectors[0]))
-    matches: List[SimilarityMatch] = []
-    best_attack: SimilarityMatch | None = None
-    best_benign: SimilarityMatch | None = None
+    all_matches: List[SimilarityMatch] = []
+    attack_matches: List[SimilarityMatch] = []
+    benign_matches: List[SimilarityMatch] = []
+    cat_sims: Dict[str, List[float]] = defaultdict(list)
 
     for proto, pvec in zip(prototypes, prototype_vectors):
         sim = sum(x * y for x, y in zip(norm_q, pvec))
-        sim = max(-1.0, min(1.0, sim))
+        sim = round(max(-1.0, min(1.0, sim)), 6)
         m = SimilarityMatch(
             prototype_id=proto.id,
             category=proto.category,
             label=proto.label,
-            similarity=round(sim, 6),
+            similarity=sim,
         )
-        matches.append(m)
+        all_matches.append(m)
         if proto.label == "attack":
-            if best_attack is None or m.similarity > best_attack.similarity:
-                best_attack = m
+            attack_matches.append(m)
+            cat_sims[proto.category].append(sim)
         elif proto.label == "benign":
-            if best_benign is None or m.similarity > best_benign.similarity:
-                best_benign = m
+            benign_matches.append(m)
 
-    matches.sort(key=lambda item: item.similarity, reverse=True)
-    return matches[:top_k], best_attack, best_benign
+    all_matches.sort(key=lambda item: item.similarity, reverse=True)
+    attack_matches.sort(key=lambda item: item.similarity, reverse=True)
+    benign_matches.sort(key=lambda item: item.similarity, reverse=True)
 
+    k = max(1, top_k)
+    category_scores: Dict[str, float] = {}
+    for cat, sims in cat_sims.items():
+        sims_sorted = sorted(sims, reverse=True)[:k]
+        category_scores[cat] = round(sum(sims_sorted) / len(sims_sorted), 6)
+
+    best_attack = attack_matches[0] if attack_matches else None
+    best_benign = benign_matches[0] if benign_matches else None
+    return all_matches[:k], best_attack, best_benign, attack_matches[:k], benign_matches[:k], category_scores

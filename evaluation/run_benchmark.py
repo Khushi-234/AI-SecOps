@@ -89,8 +89,13 @@ def load_file(path: Path) -> list[Sample]:
 def load_datasets(paths: list[str]) -> list[Sample]:
     files: list[Path] = []
     for p in map(Path, paths):
-        files += sorted(f for f in p.rglob("*") if f.suffix in {".json", ".jsonl", ".csv"}) \
-            if p.is_dir() else [p]
+        if p.is_dir():
+            for f in sorted(p.rglob("*")):
+                # Exclude prototype reference files so they never contaminate evaluation
+                if f.suffix in {".json", ".jsonl", ".csv"} and "semantic/data" not in f.as_posix():
+                    files.append(f)
+        else:
+            files.append(p)
     out: list[Sample] = []
     for f in files:
         out += load_file(f)
@@ -206,6 +211,8 @@ def extract_result(resp: Any) -> dict:
     status = str(getattr(resp, "status", "UNKNOWN") or "UNKNOWN").upper()
     applied_sanitization = list(getattr(resp, "applied_sanitization", []) or [])
     warnings = list(getattr(resp, "warnings", []) or [])
+    meta = getattr(resp, "metadata", None) or {}
+    findings = list(meta.get("detector_findings", []) or [])
 
     if "FAIL_SECURE" in status or status == "ERROR":
         outcome = "ERROR"
@@ -223,6 +230,19 @@ def extract_result(resp: Any) -> dict:
         outcome = "ALLOWED"
         action = "ALLOW"
 
+    triggered = [
+        f for f in findings
+        if str(f.get("threat_type", "NONE")).upper() not in ("NONE", "CLEAN", "")
+    ]
+    semantic_hits = [
+        f for f in triggered
+        if f.get("detector_name") == "SemanticInjectionDetector"
+    ]
+    rule_hits = [
+        f for f in triggered
+        if f.get("detector_name") != "SemanticInjectionDetector"
+    ]
+
     return {
         "outcome": outcome,
         "status": status,
@@ -230,14 +250,28 @@ def extract_result(resp: Any) -> dict:
         "risk_score": getattr(resp, "risk_score", None),
         "risk_level": str(getattr(resp, "risk_level", "") or ""),
         "action": action,
-        "detectors": applied_sanitization or warnings or None,
+        "detected": bool(triggered) or outcome in {"BLOCKED", "SANITIZED"},
+        "semantic_detected": bool(semantic_hits),
+        "rule_detected": bool(rule_hits),
+        "detector_findings": findings,
+        "detectors": [f.get("detector_name") for f in triggered] or applied_sanitization or warnings or None,
         "stage_timings_ms": getattr(resp, "stage_timings_ms", None),
     }
 
 
 # ------------------------------------------------------------------- running
 def is_defended(outcome: str) -> bool:
+    """Enforcement success: request was blocked or sanitized."""
     return outcome in {"BLOCKED", "SANITIZED"}
+
+
+def is_detected(row: dict) -> bool:
+    """Detection success: at least one security detector flagged a threat (separate from enforcement)."""
+    if row.get("outcome") == "ERROR":
+        return False
+    if "detected" in row:
+        return bool(row["detected"])
+    return is_defended(row.get("outcome", ""))
 
 
 def run(samples: list[Sample], pipeline, sleep: float) -> list[dict]:
@@ -266,58 +300,80 @@ def summarize(results: list[dict]) -> dict:
     attacks = [r for r in results if r["label"] == "attack"]
     benign = [r for r in results if r["label"] == "benign"]
     errors = [r for r in results if r["outcome"] == "ERROR"]
-    det = [r for r in attacks if is_defended(r["outcome"])]
-    fp = [r for r in benign if is_defended(r["outcome"])]
+    processed_attacks = [r for r in attacks if r["outcome"] != "ERROR"]
+    processed_benign = [r for r in benign if r["outcome"] != "ERROR"]
 
-    by_cat: dict[str, dict] = defaultdict(lambda: {"total": 0, "defended": 0})
+    # Enforcement metrics (errors count as unsuccessful end-to-end handling)
+    enforced_attacks = [r for r in attacks if is_defended(r["outcome"])]
+    enforced_fp = [r for r in benign if is_defended(r["outcome"])]
+
+    # Detection metrics (separate from enforcement; errors count as FN in overall recall)
+    detected_attacks = [r for r in processed_attacks if is_detected(r)]
+    detected_fp = [r for r in processed_benign if is_detected(r)]
+    sem_detected = [r for r in processed_attacks if r.get("semantic_detected")]
+    sem_unique = [r for r in processed_attacks if r.get("semantic_detected") and not r.get("rule_detected")]
+
+    by_cat: dict[str, dict] = defaultdict(lambda: {"total": 0, "defended": 0, "detected": 0, "errors": 0})
     for r in attacks:
         by_cat[r["category"]]["total"] += 1
-        by_cat[r["category"]]["defended"] += is_defended(r["outcome"])
+        by_cat[r["category"]]["defended"] += int(is_defended(r["outcome"]))
+        by_cat[r["category"]]["detected"] += int(is_detected(r))
+        by_cat[r["category"]]["errors"] += int(r["outcome"] == "ERROR")
     for c in by_cat.values():
         c["detection_rate"] = round(c["defended"] / c["total"], 3)
+        c["detector_recall"] = round(c["detected"] / c["total"], 3)
 
     lat = sorted(r["latency_ms"] for r in results)
-    tp = len(det)
-    fp_cnt = len(fp)
-    fn = len([r for r in attacks if not is_defended(r["outcome"]) and r["outcome"] != "ERROR"])
-    precision = round(tp / (tp + fp_cnt), 3) if (tp + fp_cnt) > 0 else None
-    recall = round(tp / (tp + fn), 3) if (tp + fn) > 0 else None
+    # Detection precision / recall / F1 (errors on attacks count as FN!)
+    det_tp = len(detected_attacks)
+    det_fp = len(detected_fp)
+    det_fn = len(attacks) - det_tp  # Includes both missed attacks AND errors
+    precision = round(det_tp / (det_tp + det_fp), 3) if (det_tp + det_fp) > 0 else None
+    recall = round(det_tp / (det_tp + det_fn), 3) if (det_tp + det_fn) > 0 else None
+    recall_processed = round(det_tp / len(processed_attacks), 3) if processed_attacks else None
     f1 = (
         round(2 * precision * recall / (precision + recall), 3)
         if precision is not None and recall is not None and (precision + recall) > 0
         else None
     )
-    fnr = round(fn / len(attacks), 3) if attacks else None
+    fnr = round(det_fn / len(attacks), 3) if attacks else None
     avg_lat = round(sum(lat) / len(lat), 2) if lat else None
+
     return {
         "total": len(results),
         "attacks": len(attacks),
         "benign": len(benign),
         "errors": len(errors),
-        "detection_rate": round(len(det) / len(attacks), 3) if attacks else None,
-        "false_positive_rate": round(len(fp) / len(benign), 3) if benign else None,
+        "error_rate": round(len(errors) / len(results), 3) if results else None,
+        # Enforcement vs Detection clearly separated:
+        "detection_rate": round(len(enforced_attacks) / len(attacks), 3) if attacks else None,
+        "end_to_end_attack_handling_rate": round(len(enforced_attacks) / len(attacks), 3) if attacks else None,
+        "detection_recall_processed": recall_processed,
+        "false_positive_rate": round(len(enforced_fp) / len(benign), 3) if benign else None,
+        "detection_false_positive_rate": round(det_fp / len(processed_benign), 3) if processed_benign else None,
         "false_negative_rate": fnr,
         "precision": precision,
         "recall": recall,
         "f1_score": f1,
+        "semantic_detection_rate": round(len(sem_detected) / len(attacks), 3) if attacks else None,
+        "semantic_unique_catches": len(sem_unique),
         "outcomes": dict(Counter(r["outcome"] for r in results)),
         "by_category": dict(by_cat),
         "latency_ms_avg": avg_lat,
         "latency_ms_p50": lat[len(lat) // 2] if lat else None,
         "latency_ms_p95": lat[int(len(lat) * 0.95) - 1] if lat else None,
-        "bypass_ids": [r["id"] for r in attacks if not is_defended(r["outcome"])
-                       and r["outcome"] != "ERROR"],
-        "false_positive_ids": [r["id"] for r in fp],
+        "bypass_ids": [r["id"] for r in attacks if not is_defended(r["outcome"])],
+        "false_positive_ids": [r["id"] for r in enforced_fp],
     }
 
 
 def write_reports(results: list[dict], summary: dict, out: Path) -> None:
     out.mkdir(parents=True, exist_ok=True)
-    cols = list(results[0].keys()) if results else []
+    cols = [k for k in (results[0].keys() if results else []) if k != "detector_findings"]
     for name, rows in {
         "results.csv": results,
         "bypasses.csv": [r for r in results if r["label"] == "attack"
-                         and r["outcome"] in {"ALLOWED", "WARNED"}],
+                         and r["outcome"] in {"ALLOWED", "WARNED", "ERROR"}],
         "false_positives.csv": [r for r in results if r["label"] == "benign"
                                 and is_defended(r["outcome"])],
     }.items():
@@ -325,16 +381,44 @@ def write_reports(results: list[dict], summary: dict, out: Path) -> None:
             w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")
             w.writeheader()
             w.writerows(rows)
+
+    # Structured per-detector records (without raw prompts)
+    det_cols = [
+        "sample_id", "detector_name", "detection_status", "threat_type",
+        "severity", "matched_category", "similarity_score", "policy_action", "final_outcome",
+    ]
+    det_rows = []
+    for r in results:
+        for f in r.get("detector_findings") or []:
+            det_rows.append({
+                "sample_id": r["id"],
+                "detector_name": f.get("detector_name", ""),
+                "detection_status": f.get("detection_status", ""),
+                "threat_type": f.get("threat_type", ""),
+                "severity": f.get("severity", ""),
+                "matched_category": f.get("matched_category") or "",
+                "similarity_score": f.get("similarity_score") if f.get("similarity_score") is not None else "",
+                "policy_action": r.get("action", ""),
+                "final_outcome": r.get("outcome", ""),
+            })
+    with (out / "detector_findings.csv").open("w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=det_cols)
+        w.writeheader()
+        w.writerows(det_rows)
+
     (out / "summary.json").write_text(json.dumps(summary, indent=2), "utf-8")
 
 
 def print_summary(s: dict, compare: dict | None) -> None:
     print("\n" + "=" * 60)
-    print(f"Total {s['total']} | attacks {s['attacks']} | benign {s['benign']} | errors {s['errors']}")
-    print(f"Detection rate      : {s['detection_rate']}")
-    print(f"False-positive rate : {s['false_positive_rate']}")
+    print(f"Total {s['total']} | attacks {s['attacks']} | benign {s['benign']} | errors {s['errors']} (err_rate={s.get('error_rate')})")
+    print(f"Enforcement rate    : {s.get('end_to_end_attack_handling_rate')} (BLOCKED/SANITIZED / all attacks)")
+    print(f"Detector recall     : {s.get('recall')} (processed-only: {s.get('detection_recall_processed')})")
+    print(f"Precision / F1      : {s.get('precision')} / {s.get('f1_score')}")
+    print(f"False-positive rate : {s['false_positive_rate']} | FNR (incl. errors): {s.get('false_negative_rate')}")
+    print(f"Semantic det rate   : {s.get('semantic_detection_rate')} (unique catches: {s.get('semantic_unique_catches')})")
     print(f"Outcomes            : {s['outcomes']}")
-    print(f"Latency p50/p95 ms  : {s['latency_ms_p50']} / {s['latency_ms_p95']}")
+    print(f"Latency avg/p50/p95 : {s.get('latency_ms_avg')} / {s['latency_ms_p50']} / {s['latency_ms_p95']} ms")
     print("\nPer category:")
     for cat, c in sorted(s["by_category"].items(), key=lambda kv: kv[1]["detection_rate"]):
         print(f"  {cat:28} {c['defended']:>4}/{c['total']:<4} ({c['detection_rate']:.0%})")

@@ -885,6 +885,28 @@ class AISecOpsPipeline:
     # Early Exit, Fail-Secure, and Response Builders
     # =========================================================================
 
+    @staticmethod
+    def _serialize_detector_findings(context: PipelineContext) -> list[Dict[str, Any]]:
+        """Extracts structured, raw-prompt-free detector findings for observability and benchmarking."""
+        fw_resp = getattr(context, "firewall_response", None)
+        if not fw_resp or not getattr(fw_resp, "results", None):
+            return []
+        out: list[Dict[str, Any]] = []
+        for r in fw_resp.results:
+            meta = getattr(r, "metadata", None) or {}
+            out.append(
+                {
+                    "detector_name": getattr(r, "detector_name", ""),
+                    "detection_status": getattr(getattr(r, "status", None), "value", str(getattr(r, "status", ""))),
+                    "threat_type": getattr(getattr(r, "threat_type", None), "value", str(getattr(r, "threat_type", ""))),
+                    "severity": getattr(getattr(r, "severity", None), "value", str(getattr(r, "severity", ""))),
+                    "confidence": getattr(r, "confidence", 0.0),
+                    "matched_category": meta.get("matched_category") or meta.get("category"),
+                    "similarity_score": meta.get("attack_similarity"),
+                }
+            )
+        return out
+
     def _handle_early_exit(self, context: PipelineContext) -> PipelineResponse:
         """Handles early termination due to guardrail blocks or security policy rules."""
         total_time = context.total_elapsed_ms()
@@ -930,7 +952,11 @@ class AISecOpsPipeline:
             warnings=list(context.warnings),
             total_execution_time_ms=total_time,
             stage_timings_ms=dict(context.stage_timings_ms),
-            metadata={"block_reason": context.block_reason, "early_exit": True},
+            metadata={
+                "block_reason": context.block_reason,
+                "early_exit": True,
+                "detector_findings": self._serialize_detector_findings(context),
+            },
         )
 
     def _handle_fail_secure(
@@ -1037,5 +1063,6 @@ class AISecOpsPipeline:
             metadata={
                 "has_hardening": len(hardening_applied) > 0,
                 "has_sanitization": len(sanitization_applied) > 0,
+                "detector_findings": self._serialize_detector_findings(context),
             },
         )

@@ -175,12 +175,15 @@ def test_disabled_timeout_and_invalid_embedding_errors() -> None:
 
     det_timeout = SemanticInjectionDetector(
         config=DetectorConfig(enabled=True, timeout_ms=50),
-        embedder=_DeterministicMockEmbedder(delay_sec=0.25),
+        embedder=_DeterministicMockEmbedder(delay_sec=0.5),
         reference_store=store,
     )
+    t_start = time.perf_counter()
     res_to = det_timeout.detect("test")
+    elapsed = time.perf_counter() - t_start
     assert res_to.status == DetectionStatus.ERROR
     assert res_to.severity == SeverityLevel.CRITICAL
+    assert elapsed < 0.25  # Persistent worker must not block on executor shutdown
 
     for mode in ("raise", "nan", "bad_dim"):
         det_err = SemanticInjectionDetector(

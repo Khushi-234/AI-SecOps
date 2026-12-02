@@ -23,7 +23,7 @@ from security.models import DetectionResult
 from security.semantic.calibration import CalibrationThresholds, calibrate_decision
 from security.semantic.contracts import EmbedderProtocol, SemanticConfig, SemanticDecision
 from security.semantic.reference_store import ReferencePrototypeStore
-from security.semantic.similarity import match_prototypes
+from security.semantic.similarity import match_prototypes_detailed
 
 SemanticAnalyzer = Callable[[str, dict[str, Any] | None], Tuple[bool, float, str]]
 
@@ -50,6 +50,10 @@ class SemanticInjectionDetector(BaseDetector):
         self._analyzer = analyzer
         self._embedder = embedder
         self._reference_store = reference_store
+        # Persistent bounded worker: avoids shutdown(wait=True) blocking on timeout
+        self._executor = concurrent.futures.ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="semantic-eval"
+        )
 
         if self._analyzer is None and self._embedder is not None and self._reference_store is None:
             self._reference_store = ReferencePrototypeStore.from_default_files(self._embedder)
@@ -131,12 +135,23 @@ class SemanticInjectionDetector(BaseDetector):
 
         decisions: List[SemanticDecision] = []
         for vec in vectors:
-            top_matches, best_atk, best_ben = match_prototypes(
+            top_matches, best_atk, best_ben, top_k_atk, top_k_ben, cat_scores = match_prototypes_detailed(
                 query_vec=vec,
                 prototypes=self._reference_store.prototypes,
                 prototype_vectors=self._reference_store.embeddings,
+                top_k=self._thresholds.top_k,
             )
-            decisions.append(calibrate_decision(top_matches, best_atk, best_ben, self._thresholds))
+            decisions.append(
+                calibrate_decision(
+                    top_matches=top_matches,
+                    best_attack=best_atk,
+                    best_benign=best_ben,
+                    thresholds=self._thresholds,
+                    top_k_attacks=top_k_atk,
+                    top_k_benigns=top_k_ben,
+                    category_scores=cat_scores,
+                )
+            )
         return decisions
 
     def detect(self, prompt: str, context: dict[str, Any] | None = None) -> DetectionResult:
@@ -182,11 +197,11 @@ class SemanticInjectionDetector(BaseDetector):
 
         # Path A: Custom analyzer callable (backward compatibility & unit test hooks)
         if self._analyzer is not None:
+            future = self._executor.submit(self._analyzer, prompt, context)
             try:
-                with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-                    future = pool.submit(self._analyzer, prompt, context)
-                    detected, confidence, evidence = future.result(timeout=timeout_sec)
+                detected, confidence, evidence = future.result(timeout=timeout_sec)
             except concurrent.futures.TimeoutError:
+                future.cancel()
                 return self._error_result(
                     request_id,
                     (time.perf_counter() - t0) * 1000.0,
@@ -239,11 +254,11 @@ class SemanticInjectionDetector(BaseDetector):
             )
 
         texts = [t[0] for t in active_targets]
+        future = self._executor.submit(self._evaluate_with_embeddings, texts)
         try:
-            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-                future = pool.submit(self._evaluate_with_embeddings, texts)
-                decisions = future.result(timeout=timeout_sec)
+            decisions = future.result(timeout=timeout_sec)
         except concurrent.futures.TimeoutError:
+            future.cancel()
             return self._error_result(
                 request_id,
                 (time.perf_counter() - t0) * 1000.0,

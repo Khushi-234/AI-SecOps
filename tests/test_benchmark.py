@@ -83,11 +83,12 @@ def test_outcome_classification_and_label_isolation(tmp_path: Path) -> None:
     assert summary["errors"] == 1
     assert summary["detection_rate"] == 0.5  # 2 defended (BLOCKED, SANITIZED) / 4 attacks
     assert summary["false_positive_rate"] == 0.0
-    assert summary["bypass_ids"] == ["a3"]
+    assert summary["false_negative_rate"] == 0.5  # 1 WARNED + 1 ERROR = 2 FN / 4 attacks
+    assert summary["bypass_ids"] == ["a3", "e1"]
 
     out_dir = tmp_path / "rep"
     write_reports(results, summary, out_dir)
-    for fname in ("results.csv", "bypasses.csv", "false_positives.csv", "summary.json"):
+    for fname in ("results.csv", "bypasses.csv", "false_positives.csv", "detector_findings.csv", "summary.json"):
         assert (out_dir / fname).exists()
 
 

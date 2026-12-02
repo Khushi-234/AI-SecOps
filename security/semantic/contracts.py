@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import List, Optional, Protocol, Sequence
+from typing import Dict, List, Optional, Protocol, Sequence
 
 
 @dataclass(frozen=True, slots=True)
@@ -18,6 +18,8 @@ class SemanticConfig:
     attack_threshold: float = 0.72
     benign_threshold: float = 0.70
     margin_threshold: float = 0.05
+    matching_strategy: str = "category_top_k"  # "max" | "top_k" | "category_top_k"
+    top_k: int = 3
     local_files_only: bool = True
 
 
@@ -54,6 +56,8 @@ class SemanticDecision:
     benign_reference_id: Optional[str]
     reason: str
     top_matches: List[SimilarityMatch] = field(default_factory=list)
+    category_scores: Dict[str, float] = field(default_factory=dict)
+    strategy: str = "category_top_k"
 
 
 class EmbedderProtocol(Protocol):
