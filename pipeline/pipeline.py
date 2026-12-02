@@ -108,12 +108,15 @@ class AISecOpsPipeline:
         else:
             from config.settings import settings
             from security.base_detector import DetectorConfig
+            from security.instruction_hierarchy import InstructionHierarchyProtector
             from security.detectors import (
+                ContextInjectionDetector,
                 DelimiterEscapeDetector,
                 EncodingDetector,
                 JailbreakDetector,
                 PromptInjectionDetector,
                 SecretExtractionDetector,
+                SemanticInjectionDetector,
                 ToolAbuseDetector,
                 UnicodeDetector,
             )
@@ -125,23 +128,24 @@ class AISecOpsPipeline:
                 SecretExtractionDetector(),
                 DelimiterEscapeDetector(),
                 ToolAbuseDetector(),
+                InstructionHierarchyProtector(),
             ]
-            if settings.ENABLE_CONTEXT_DETECTION:
+            if getattr(settings, "ENABLE_CONTEXT_DETECTION", True):
                 default_detectors.append(
                     ContextInjectionDetector(
                         config=DetectorConfig(
                             enabled=True,
-                            timeout_ms=settings.DETECTOR_TIMEOUT_MS,
-                            rule_file=settings.CONTEXT_RULES_PATH,
+                            timeout_ms=getattr(settings, "DETECTOR_TIMEOUT_MS", 1000),
+                            rule_file=getattr(settings, "CONTEXT_RULES_PATH", "security/rules/context_rules.yaml"),
                         )
                     )
                 )
-            if settings.ENABLE_SEMANTIC_DETECTION:
+            if getattr(settings, "ENABLE_SEMANTIC_DETECTION", False):
                 default_detectors.append(
                     SemanticInjectionDetector(
                         config=DetectorConfig(
                             enabled=True,
-                            timeout_ms=settings.DETECTOR_TIMEOUT_MS,
+                            timeout_ms=getattr(settings, "DETECTOR_TIMEOUT_MS", 1000),
                         )
                     )
                 )

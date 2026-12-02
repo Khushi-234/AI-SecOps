@@ -619,7 +619,10 @@ def render_how_it_works_section() -> None:
     </body>
     </html>
     """
-    components.html(html_content, height=850, scrolling=False)
+    if hasattr(st, "iframe"):
+        st.iframe(html_content, height=850)
+    else:
+        components.html(html_content, height=850, scrolling=False)
 
 
 def main() -> None:
