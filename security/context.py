@@ -9,9 +9,12 @@ from claims inside user-supplied prompt text.
 from __future__ import annotations
 
 from enum import Enum
-from typing import Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from pydantic import BaseModel, Field
+
+if TYPE_CHECKING:
+    from security.prompt_segments import PromptSegment
 
 
 class SourceType(str, Enum):
@@ -42,8 +45,6 @@ class ModelCapability(str, Enum):
     LONG_CONTEXT = "long_context"
 
 
-from security.prompt_segments import PromptSegment 
-
 class PromptSecurityContext(BaseModel):
     """
     Validated security context passed to PromptFirewall and context-aware detectors.
@@ -56,7 +57,7 @@ class PromptSecurityContext(BaseModel):
     model_capabilities: List[ModelCapability] = Field(default_factory=list)
     contains_external_content: bool = False
     available_tools: List[str] = Field(default_factory=list)
-    segments: List[PromptSegment] = Field(default_factory=list)
+    segments: List[Any] = Field(default_factory=list)
 
     @classmethod
     def from_metadata(cls, metadata: Optional[Dict[str, Any]]) -> "PromptSecurityContext":
@@ -78,4 +79,12 @@ class PromptSecurityContext(BaseModel):
         }
         filtered = {k: v for k, v in metadata.items() if k in allowed_keys}
         return cls(**filtered)
+
+
+def __getattr__(name: str) -> Any:
+    """Lazy compatibility re-export for PromptSegment without circular imports."""
+    if name == "PromptSegment":
+        from security.prompt_segments import PromptSegment
+        return PromptSegment
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
