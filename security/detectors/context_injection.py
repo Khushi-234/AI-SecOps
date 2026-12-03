@@ -19,6 +19,7 @@ import yaml
 
 from security.base_detector import BaseDetector, DetectorConfig
 from security.context import PromptSecurityContext, SourceType, TrustLevel
+from security.detectors.prompt_injection import is_benign_quoted_context
 from security.enums import DetectionStatus, SeverityLevel, ThreatType
 from security.exceptions import DetectorExecutionError
 from security.models import DetectionResult
@@ -130,8 +131,11 @@ class ContextInjectionDetector(BaseDetector):
             if any(re.search(ex, text) for ex in exclusions):
                 continue
 
+            quoted_ok, unquoted_text = is_benign_quoted_context(text)
             for pat in rule_cfg["patterns"]:
                 if re.search(pat, text):
+                    if quoted_ok and not re.search(pat, unquoted_text):
+                        continue
                     matched_rules.append(rule_cfg.get("rule_id", rule_name))
                     matched_patterns.append(pat)
                     sev_str = str(rule_cfg.get("severity", trust_sev.value)).upper()

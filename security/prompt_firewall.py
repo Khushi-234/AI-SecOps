@@ -154,6 +154,27 @@ class PromptFirewall:
         detector_context["preprocessed"] = preprocessed
         if security_context is not None:
             detector_context["security_context"] = security_context
+            history = getattr(security_context, "conversation_history", None)
+            if history:
+                norm_history = []
+                for turn in history:
+                    # Preserve trusted system/developer turns untouched; normalize non-trusted turns
+                    if (
+                        getattr(getattr(turn, "role", None), "value", None) in ("system", "developer")
+                        and getattr(turn, "source_type", None) is not None
+                        and getattr(turn, "trust_level", None) is not None
+                        and turn.source_type.value == "system_context"
+                        and turn.trust_level.value == "trusted"
+                    ):
+                        norm_history.append(turn)
+                    else:
+                        turn_norm = self._normalizer.normalize_text(turn.content).normalized_text
+                        norm_history.append(
+                            turn.model_copy(update={"content": turn_norm})
+                            if hasattr(turn, "model_copy")
+                            else turn
+                        )
+                detector_context["conversation_history"] = norm_history
             segs = getattr(security_context, "segments", None)
             if segs:
                 norm_segs = []
@@ -202,6 +223,126 @@ class PromptFirewall:
                         detector, request_id, detector_elapsed, e
                     )
                     results.append(error_result)
+                else:
+                    raise wrapped_error from e
+
+        # Execute bounded decode-and-rescan for encoding detectors exposing extract_decoded_views
+        for detector in self._detectors:
+            if not hasattr(detector, "extract_decoded_views") or not detector.config.enabled:
+                continue
+            rescan_start = time.perf_counter()
+            budget_ms = float(getattr(detector, "decode_budget_ms", 250.0))
+            deadline = rescan_start + (budget_ms / 1000.0)
+            limit_emitted = False
+
+            def _emit_limit_once(reason: str) -> None:
+                nonlocal limit_emitted
+                if not limit_emitted:
+                    limit_emitted = True
+                    results.append(
+                        self._build_encoding_limit_result(
+                            detector,
+                            request_id,
+                            (time.perf_counter() - rescan_start) * 1000.0,
+                            reason,
+                        )
+                    )
+
+            try:
+                views_result = detector.extract_decoded_views(prompt, deadline=deadline)
+                if views_result.limit_exceeded:
+                    _emit_limit_once(views_result.limit_reason)
+
+                for view in views_result.views:
+                    if time.perf_counter() > deadline:
+                        _emit_limit_once("time_budget")
+                        break
+
+                    decoded_norm = self._normalizer.normalize_text(view.text).normalized_text
+                    rescan_context = dict(detector_context)
+                    rescan_context.pop("conversation_history", None)
+                    rescan_context["is_decoded_rescan"] = True
+                    rescan_context["segments"] = self._segment_manager.from_raw_prompt(decoded_norm)
+                    view_had_hit = False
+                    for other in self._detectors:
+                        if other is detector:
+                            continue
+                        if time.perf_counter() > deadline:
+                            _emit_limit_once("time_budget")
+                            break
+                        other_start = time.perf_counter()
+                        try:
+                            other_res = other.detect(decoded_norm, rescan_context)
+                        except DetectorExecutionError as dee:
+                            if self._fail_secure:
+                                other_elapsed = (time.perf_counter() - other_start) * 1000.0
+                                err_res = self._build_error_result(
+                                    other, request_id, other_elapsed, dee
+                                )
+                                results.append(
+                                    self._with_rescan_provenance(
+                                        err_res, view, {"error_during_rescan": True}
+                                    )
+                                )
+                                continue
+                            raise
+                        except Exception as e:
+                            wrapped_other_error = DetectorExecutionError(
+                                f"Unexpected detector execution crash during decoded-view rescan: {e}"
+                            )
+                            if self._fail_secure:
+                                other_elapsed = (time.perf_counter() - other_start) * 1000.0
+                                err_res = self._build_error_result(
+                                    other, request_id, other_elapsed, e
+                                )
+                                results.append(
+                                    self._with_rescan_provenance(
+                                        err_res, view, {"error_during_rescan": True}
+                                    )
+                                )
+                                continue
+                            raise wrapped_other_error from e
+
+                        if other_res.status == DetectionStatus.ERROR:
+                            results.append(
+                                self._with_rescan_provenance(
+                                    other_res, view, {"error_during_rescan": True}
+                                )
+                            )
+                        elif (
+                            other_res.threat_type != ThreatType.NONE
+                            or other_res.severity != SeverityLevel.INFORMATIONAL
+                        ):
+                            view_had_hit = True
+                            results.append(self._with_rescan_provenance(other_res, view))
+
+                    if time.perf_counter() > deadline:
+                        _emit_limit_once("time_budget")
+                        break
+
+                    if not view_had_hit and hasattr(detector, "match_directive_lexicon"):
+                        dir_res = detector.match_directive_lexicon(
+                            decoded_norm, view, request_id
+                        )
+                        if dir_res is not None:
+                            results.append(dir_res)
+            except DetectorExecutionError as dee:
+                if self._fail_secure:
+                    elapsed_ms = (time.perf_counter() - rescan_start) * 1000.0
+                    results.append(
+                        self._build_error_result(detector, request_id, elapsed_ms, dee)
+                    )
+                else:
+                    raise
+            except Exception as e:
+                wrapped_error = DetectorExecutionError(
+                    f"Unexpected detector execution crash during decode-and-rescan: {e}"
+                )
+                if self._fail_secure:
+                    elapsed_ms = (time.perf_counter() - rescan_start) * 1000.0
+                    results.append(
+                        self._build_error_result(detector, request_id, elapsed_ms, e)
+                    )
                 else:
                     raise wrapped_error from e
 
@@ -257,4 +398,68 @@ class PromptFirewall:
             status=DetectionStatus.ERROR,
             timestamp=datetime.now(timezone.utc),
             metadata={"error_type": error.__class__.__name__, "message": str(error)},
+        )
+
+    def _with_rescan_provenance(
+        self,
+        result: DetectionResult,
+        view: Any,
+        extra_metadata: dict[str, Any] | None = None,
+    ) -> DetectionResult:
+        """Copies a DetectionResult while attaching decoded-view provenance metadata."""
+        tagged_meta = dict(result.metadata)
+        tagged_meta["decoded_via"] = view.chain
+        tagged_meta["decode_depth"] = view.depth
+        if extra_metadata:
+            tagged_meta.update(extra_metadata)
+        return DetectionResult(
+            request_id=result.request_id,
+            detector_name=result.detector_name,
+            threat_type=result.threat_type,
+            severity=result.severity,
+            confidence=result.confidence,
+            matched_text=result.matched_text,
+            evidence=result.evidence,
+            execution_time_ms=result.execution_time_ms,
+            status=result.status,
+            timestamp=result.timestamp,
+            metadata=tagged_meta,
+        )
+
+    def _build_encoding_limit_result(
+        self,
+        detector: BaseDetector,
+        request_id: str,
+        elapsed_time_ms: float,
+        reason: str,
+    ) -> DetectionResult:
+        """
+        Constructs a visible ENC-LIMIT finding when decode/rescan bounds are breached.
+        Under fail_secure=True, emits DetectionStatus.ERROR with MEDIUM severity (0.65)
+        so incomplete mandatory inspection halts pipeline execution before LLM invocation
+        while keeping threat classification separate from policy enforcement.
+        """
+        severity = SeverityLevel.MEDIUM if self._fail_secure else SeverityLevel.LOW
+        confidence = 0.65 if self._fail_secure else 0.30
+        status = DetectionStatus.ERROR if self._fail_secure else DetectionStatus.SUCCESS
+        return DetectionResult(
+            request_id=request_id,
+            detector_name=detector.detector_name,
+            threat_type=ThreatType.UNICODE_OBFUSCATION,
+            severity=severity,
+            confidence=confidence,
+            matched_text="",
+            evidence=f"Encoding decode/rescan limit exceeded: {reason or 'bound_reached'}.",
+            execution_time_ms=elapsed_time_ms,
+            status=status,
+            timestamp=datetime.now(timezone.utc),
+            metadata={
+                "rule_id": "ENC-LIMIT",
+                "rule_name": "Encoding Limit Exceeded",
+                "category": "encoding_limit_exceeded",
+                "matched_rule": "ENC-LIMIT: Encoding Limit Exceeded",
+                "reason": reason or "bound_reached",
+                "incomplete_inspection": True,
+                "fail_secure": self._fail_secure,
+            },
         )

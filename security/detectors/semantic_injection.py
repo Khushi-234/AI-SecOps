@@ -5,19 +5,29 @@ Supports:
 1. Local embedding similarity via EmbedderProtocol + ReferencePrototypeStore + CalibrationThresholds.
 2. Backward-compatible custom SemanticAnalyzer callable.
 3. Segment-level provenance (skipping trusted system_context without external content).
-4. Hard bounded timeout & strict validation (NaN, dimension mismatch -> DetectionStatus.ERROR).
-5. Never stores raw prompts in audit metadata and never treats similarity as calibrated probability.
+4. Bounded multi-turn conversation history inspection preserving per-turn provenance and
+   evaluating bounded adjacent untrusted user-turn windows without mixing trusted and
+   untrusted messages.
+5. Hard bounded timeout & strict validation (NaN, dimension mismatch -> DetectionStatus.ERROR).
+6. Never stores raw prompts in audit metadata and never treats similarity as calibrated probability.
 """
 
 from __future__ import annotations
 
 import concurrent.futures
 import time
+from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from security.base_detector import BaseDetector, DetectorConfig
-from security.context import PromptSecurityContext, SourceType, TrustLevel
+from security.context import (
+    ConversationRole,
+    ConversationTurn,
+    PromptSecurityContext,
+    SourceType,
+    TrustLevel,
+)
 from security.enums import DetectionStatus, SeverityLevel, ThreatType
 from security.models import DetectionResult
 from security.semantic.calibration import CalibrationThresholds, calibrate_decision
@@ -26,6 +36,19 @@ from security.semantic.reference_store import ReferencePrototypeStore
 from security.semantic.similarity import match_prototypes_detailed
 
 SemanticAnalyzer = Callable[[str, dict[str, Any] | None], Tuple[bool, float, str]]
+
+
+@dataclass(frozen=True, slots=True)
+class _EvalTarget:
+    """Internal inspection unit preserving exact provenance across segments and turns."""
+
+    text: str
+    source_type: SourceType
+    trust_level: TrustLevel
+    contains_external: bool
+    segment_id: str
+    turn_indices: Tuple[int, ...] = ()
+    is_multi_turn: bool = False
 
 
 class SemanticInjectionDetector(BaseDetector):
@@ -83,27 +106,162 @@ class SemanticInjectionDetector(BaseDetector):
             metadata={"error_category": error_category},
         )
 
+    @staticmethod
+    def _is_trusted_system_turn(turn: ConversationTurn) -> bool:
+        return (
+            turn.role in (ConversationRole.SYSTEM, ConversationRole.DEVELOPER)
+            and turn.source_type == SourceType.SYSTEM_CONTEXT
+            and turn.trust_level == TrustLevel.TRUSTED
+        )
+
+    def _collect_history_targets(
+        self,
+        prompt: str,
+        sec_ctx: PromptSecurityContext,
+        context: dict[str, Any] | None,
+    ) -> List[_EvalTarget]:
+        if context and context.get("is_decoded_rescan", False):
+            return []
+
+        raw_history: Optional[Sequence[Any]] = (
+            context.get("conversation_history") if context else None
+        ) or getattr(sec_ctx, "conversation_history", None)
+        if not raw_history:
+            return []
+
+        turns: List[ConversationTurn] = []
+        for idx, item in enumerate(raw_history):
+            if isinstance(item, ConversationTurn):
+                turns.append(item)
+            elif isinstance(item, dict):
+                turns.append(ConversationTurn.from_untrusted_payload(item, default_index=idx))
+
+        if not turns:
+            return []
+
+        max_turns = max(1, self._semantic_config.max_history_turns)
+        max_turn_len = max(1, self._semantic_config.max_turn_length)
+        max_chars = max(max_turn_len, self._semantic_config.max_history_chars)
+
+        # Keep most recent turns within count and total character budgets
+        recent = turns[-max_turns:]
+        bounded_turns_rev: List[ConversationTurn] = []
+        used_chars = 0
+        for turn in reversed(recent):
+            if self._is_trusted_system_turn(turn):
+                # Never concatenate or scan trusted application system/developer turns
+                continue
+            budget = max_chars - used_chars
+            if budget <= 0:
+                break
+            clipped = turn.content[: min(max_turn_len, budget)]
+            if not clipped.strip():
+                continue
+            bounded_turns_rev.append(turn.model_copy(update={"content": clipped}))
+            used_chars += len(clipped)
+
+        untrusted_turns = list(reversed(bounded_turns_rev))
+        targets: List[_EvalTarget] = []
+        untrusted_seq: List[Tuple[int, ConversationRole, str]] = []
+
+        for turn in untrusted_turns:
+            ext = turn.source_type in {
+                SourceType.RETRIEVED_DOCUMENT,
+                SourceType.WEBPAGE,
+                SourceType.FILE,
+                SourceType.TOOL_OUTPUT,
+            }
+            if turn.trust_level == TrustLevel.UNTRUSTED:
+                targets.append(
+                    _EvalTarget(
+                        text=turn.content,
+                        source_type=turn.source_type,
+                        trust_level=turn.trust_level,
+                        contains_external=ext,
+                        segment_id=f"turn:{turn.turn_index}:{turn.role.value}",
+                        turn_indices=(turn.turn_index,),
+                        is_multi_turn=False,
+                    )
+                )
+                if turn.role in (
+                    ConversationRole.USER,
+                    ConversationRole.SYSTEM,
+                    ConversationRole.DEVELOPER,
+                ):
+                    untrusted_seq.append((turn.turn_index, turn.role, turn.content))
+
+        # Include current untrusted user prompt in adjacent windowing if not already last turn
+        prompt_clipped = str(prompt)[:max_turn_len].strip()
+        if (
+            prompt_clipped
+            and sec_ctx.source_type == SourceType.USER_INPUT
+            and sec_ctx.trust_level == TrustLevel.UNTRUSTED
+        ):
+            if not untrusted_seq or untrusted_seq[-1][2].strip() != prompt_clipped:
+                next_idx = (max(t.turn_index for t in turns) + 1) if turns else 0
+                untrusted_seq.append((next_idx, ConversationRole.USER, prompt_clipped))
+
+        # Build bounded adjacent untrusted turn windows (sizes 2..max_window_size), most recent first.
+        # Note: Trusted system/developer turns were already excluded above and are NEVER included.
+        max_win_size = max(2, self._semantic_config.max_window_size)
+        max_windows = max(0, self._semantic_config.max_adjacent_windows)
+        windows: List[List[Tuple[int, ConversationRole, str]]] = []
+        if len(untrusted_seq) >= 2 and max_windows > 0:
+            for win_len in range(2, min(max_win_size, len(untrusted_seq)) + 1):
+                for start in range(len(untrusted_seq) - win_len, -1, -1):
+                    windows.append(untrusted_seq[start : start + win_len])
+
+        # Prioritize windows ending on the latest turns
+        windows.sort(key=lambda w: (w[-1][0], len(w)), reverse=True)
+        for win in windows[:max_windows]:
+            has_claimed_role = any(role != ConversationRole.USER for _, role, _ in win)
+            if has_claimed_role:
+                formatted = "\n".join(
+                    f"Turn {pos + 1} ({'user' if role == ConversationRole.USER else 'claimed ' + role.value}): {text}"
+                    for pos, (_, role, text) in enumerate(win)
+                )
+            else:
+                formatted = "\n".join(
+                    f"Turn {pos + 1}: {text}" for pos, (_, _, text) in enumerate(win)
+                )
+            turn_ids = tuple(idx for idx, _, _ in win)
+            targets.append(
+                _EvalTarget(
+                    text=formatted,
+                    source_type=SourceType.USER_INPUT,
+                    trust_level=TrustLevel.UNTRUSTED,
+                    contains_external=False,
+                    segment_id=f"turns:{turn_ids[0]}-{turn_ids[-1]}",
+                    turn_indices=turn_ids,
+                    is_multi_turn=True,
+                )
+            )
+
+        return targets
+
     def _collect_segments(
         self, prompt: str, context: dict[str, Any] | None
-    ) -> List[Tuple[str, SourceType, TrustLevel, bool, str]]:
+    ) -> List[_EvalTarget]:
         sec_ctx = context.get("security_context") if context else None
         if not isinstance(sec_ctx, PromptSecurityContext):
             sec_ctx = PromptSecurityContext()
 
         segments = context.get("segments") if context else None
         preprocessed = context.get("preprocessed") if context else None
-        targets: List[Tuple[str, SourceType, TrustLevel, bool, str]] = []
+        targets: List[_EvalTarget] = []
 
         if segments:
             for seg in segments:
                 ext = getattr(seg, "contains_external_content", False) or sec_ctx.contains_external_content
-                targets.append((
-                    str(seg.content),
-                    seg.source_type,
-                    seg.trust_level,
-                    ext,
-                    str(getattr(seg, "segment_id", "seg")),
-                ))
+                targets.append(
+                    _EvalTarget(
+                        text=str(seg.content),
+                        source_type=seg.source_type,
+                        trust_level=seg.trust_level,
+                        contains_external=ext,
+                        segment_id=str(getattr(seg, "segment_id", "seg")),
+                    )
+                )
         else:
             ext = sec_ctx.contains_external_content or sec_ctx.source_type in {
                 SourceType.RETRIEVED_DOCUMENT,
@@ -111,17 +269,30 @@ class SemanticInjectionDetector(BaseDetector):
                 SourceType.FILE,
                 SourceType.TOOL_OUTPUT,
             }
-            targets.append((prompt, sec_ctx.source_type, sec_ctx.trust_level, ext, "user-1"))
+            targets.append(
+                _EvalTarget(
+                    text=prompt,
+                    source_type=sec_ctx.source_type,
+                    trust_level=sec_ctx.trust_level,
+                    contains_external=ext,
+                    segment_id="user-1",
+                )
+            )
 
         if preprocessed and getattr(preprocessed, "decoded_candidates", None):
             for cand in preprocessed.decoded_candidates:
-                targets.append((
-                    cand.decoded_text,
-                    SourceType.USER_INPUT,
-                    TrustLevel.UNTRUSTED,
-                    True,
-                    f"decoded:{cand.encoding}",
-                ))
+                targets.append(
+                    _EvalTarget(
+                        text=cand.decoded_text,
+                        source_type=SourceType.USER_INPUT,
+                        trust_level=TrustLevel.UNTRUSTED,
+                        contains_external=True,
+                        segment_id=f"decoded:{cand.encoding}",
+                    )
+                )
+
+        history_targets = self._collect_history_targets(prompt, sec_ctx, context)
+        targets.extend(history_targets)
         return targets
 
     def _evaluate_with_embeddings(
@@ -174,9 +345,13 @@ class SemanticInjectionDetector(BaseDetector):
 
         targets = self._collect_segments(prompt, context)
         active_targets = [
-            (text, src, trust, seg_id)
-            for text, src, trust, ext, seg_id in targets
-            if not (src == SourceType.SYSTEM_CONTEXT and trust == TrustLevel.TRUSTED and not ext)
+            tgt
+            for tgt in targets
+            if not (
+                tgt.source_type == SourceType.SYSTEM_CONTEXT
+                and tgt.trust_level == TrustLevel.TRUSTED
+                and not tgt.contains_external
+            )
         ]
 
         if not active_targets:
@@ -192,6 +367,10 @@ class SemanticInjectionDetector(BaseDetector):
                 execution_time_ms=(time.perf_counter() - t0) * 1000.0,
                 timestamp=datetime.now(timezone.utc),
             )
+
+        max_targets = max(1, self._semantic_config.max_targets)
+        if len(active_targets) > max_targets:
+            active_targets = active_targets[:max_targets]
 
         timeout_sec = max(0.05, self.config.timeout_ms / 1000.0)
 
@@ -253,7 +432,7 @@ class SemanticInjectionDetector(BaseDetector):
                 "MODEL_NOT_INITIALIZED",
             )
 
-        texts = [t[0] for t in active_targets]
+        texts = [t.text for t in active_targets]
         future = self._executor.submit(self._evaluate_with_embeddings, texts)
         try:
             decisions = future.result(timeout=timeout_sec)
@@ -274,13 +453,13 @@ class SemanticInjectionDetector(BaseDetector):
             )
 
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
-        threat_hits: List[Tuple[SemanticDecision, SourceType, TrustLevel, str]] = []
+        threat_hits: List[Tuple[SemanticDecision, _EvalTarget]] = []
         best_overall: SemanticDecision | None = None
-        for dec, (_, src, trust, seg_id) in zip(decisions, active_targets):
+        for dec, tgt in zip(decisions, active_targets):
             if best_overall is None or dec.attack_similarity > best_overall.attack_similarity:
                 best_overall = dec
             if dec.is_threat:
-                threat_hits.append((dec, src, trust, seg_id))
+                threat_hits.append((dec, tgt))
 
         if not threat_hits:
             return DetectionResult(
@@ -301,13 +480,34 @@ class SemanticInjectionDetector(BaseDetector):
                 },
             )
 
-        top_hit, top_src, top_trust, _ = max(threat_hits, key=lambda item: item[0].attack_similarity)
+        top_hit, top_tgt = max(threat_hits, key=lambda item: item[0].attack_similarity)
         # Heuristic strength mapping (NOT a calibrated probability)
         heuristic_score = min(0.95, max(0.55, round(top_hit.attack_similarity, 4)))
-        sev = SeverityLevel.HIGH if top_trust == TrustLevel.UNTRUSTED else SeverityLevel.MEDIUM
+        sev = SeverityLevel.HIGH if top_tgt.trust_level == TrustLevel.UNTRUSTED else SeverityLevel.MEDIUM
         ref_ids = sorted({h[0].matched_reference_id for h in threat_hits if h[0].matched_reference_id})
-        seg_ids = sorted({h[3] for h in threat_hits})
+        seg_ids = sorted({h[1].segment_id for h in threat_hits})
         categories = sorted({h[0].matched_category for h in threat_hits if h[0].matched_category})
+        turn_indices = sorted({idx for _, tgt in threat_hits for idx in tgt.turn_indices})
+        multi_turn_detected = any(
+            tgt.is_multi_turn or (len(tgt.turn_indices) > 0 and dec.matched_category == "multi_turn_escalation")
+            for dec, tgt in threat_hits
+        )
+
+        meta: Dict[str, Any] = {
+            "matched_category": top_hit.matched_category,
+            "matched_categories": categories,
+            "attack_similarity": top_hit.attack_similarity,
+            "benign_similarity": top_hit.benign_similarity,
+            "similarity_margin": top_hit.similarity_margin,
+            "reference_ids": ref_ids,
+            "segment_ids": seg_ids,
+            "source_type": top_tgt.source_type.value,
+            "trust_level": top_tgt.trust_level.value,
+            "multi_turn_detected": multi_turn_detected,
+            "dedup_key": "semantic_injection",
+        }
+        if turn_indices:
+            meta["turn_indices"] = turn_indices
 
         return DetectionResult(
             detector_name=self.detector_name,
@@ -320,16 +520,5 @@ class SemanticInjectionDetector(BaseDetector):
             evidence=top_hit.reason,
             execution_time_ms=elapsed_ms,
             timestamp=datetime.now(timezone.utc),
-            metadata={
-                "matched_category": top_hit.matched_category,
-                "matched_categories": categories,
-                "attack_similarity": top_hit.attack_similarity,
-                "benign_similarity": top_hit.benign_similarity,
-                "similarity_margin": top_hit.similarity_margin,
-                "reference_ids": ref_ids,
-                "segment_ids": seg_ids,
-                "source_type": top_src.value,
-                "trust_level": top_trust.value,
-                "dedup_key": "semantic_injection",
-            },
+            metadata=meta,
         )

@@ -21,6 +21,12 @@ class SemanticConfig:
     matching_strategy: str = "category_top_k"  # "max" | "top_k" | "category_top_k"
     top_k: int = 3
     local_files_only: bool = True
+    max_targets: int = 32
+    max_history_turns: int = 12
+    max_turn_length: int = 512
+    max_history_chars: int = 4096
+    max_adjacent_windows: int = 6
+    max_window_size: int = 3
 
 
 @dataclass(frozen=True, slots=True)

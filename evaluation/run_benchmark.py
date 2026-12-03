@@ -214,13 +214,17 @@ def build_pipeline(stub_llm: bool, quiet_audit: bool, with_semantic: bool = Fals
 def extract_result(resp: Any) -> dict:
     status = str(getattr(resp, "status", "UNKNOWN") or "UNKNOWN").upper()
     applied_sanitization = list(getattr(resp, "applied_sanitization", []) or [])
+    applied_hardening = list(getattr(resp, "applied_hardening", []) or [])
     warnings = list(getattr(resp, "warnings", []) or [])
     meta = getattr(resp, "metadata", None) or {}
     findings = list(meta.get("detector_findings", []) or [])
 
-    if "FAIL_SECURE" in status or status == "ERROR":
-        outcome = "ERROR"
+    if "FAIL_SECURE" in status:
+        outcome = "FAIL_SECURE"
         action = "FAIL_SECURE_BLOCKED"
+    elif status == "ERROR":
+        outcome = "ERROR"
+        action = "ERROR"
     elif "BLOCK" in status:
         outcome = "BLOCKED"
         action = "BLOCK"
@@ -230,6 +234,9 @@ def extract_result(resp: Any) -> dict:
     elif warnings:
         outcome = "WARNED"
         action = "WARN"
+    elif applied_hardening:
+        outcome = "HARDENED"
+        action = "HARDEN"
     else:
         outcome = "ALLOWED"
         action = "ALLOW"
@@ -257,21 +264,25 @@ def extract_result(resp: Any) -> dict:
         "detected": bool(triggered) or outcome in {"BLOCKED", "SANITIZED"},
         "semantic_detected": bool(semantic_hits),
         "rule_detected": bool(rule_hits),
+        "sanitized": bool(applied_sanitization),
+        "hardened": bool(applied_hardening),
+        "applied_sanitization": applied_sanitization,
+        "applied_hardening": applied_hardening,
         "detector_findings": findings,
-        "detectors": [f.get("detector_name") for f in triggered] or applied_sanitization or warnings or None,
+        "detectors": [f.get("detector_name") for f in triggered] or applied_sanitization or applied_hardening or warnings or None,
         "stage_timings_ms": getattr(resp, "stage_timings_ms", None),
     }
 
 
 # ------------------------------------------------------------------- running
 def is_defended(outcome: str) -> bool:
-    """Enforcement success: request was blocked or sanitized."""
+    """Enforcement success: request was blocked or output-sanitized."""
     return outcome in {"BLOCKED", "SANITIZED"}
 
 
 def is_detected(row: dict) -> bool:
     """Detection success: at least one security detector flagged a threat (separate from enforcement)."""
-    if row.get("outcome") == "ERROR":
+    if row.get("outcome") in {"ERROR", "FAIL_SECURE"}:
         return False
     if "detected" in row:
         return bool(row["detected"])
@@ -304,12 +315,16 @@ def summarize(results: list[dict]) -> dict:
     attacks = [r for r in results if r["label"] == "attack"]
     benign = [r for r in results if r["label"] == "benign"]
     errors = [r for r in results if r["outcome"] == "ERROR"]
-    processed_attacks = [r for r in attacks if r["outcome"] != "ERROR"]
-    processed_benign = [r for r in benign if r["outcome"] != "ERROR"]
+    fail_secure_outcomes = [r for r in results if r["outcome"] == "FAIL_SECURE"]
+    processed_attacks = [r for r in attacks if r["outcome"] not in {"ERROR", "FAIL_SECURE"}]
+    processed_benign = [r for r in benign if r["outcome"] not in {"ERROR", "FAIL_SECURE"}]
 
-    # Enforcement metrics (errors count as unsuccessful end-to-end handling)
+    # Enforcement metrics (errors/fail-secure count separately from policy BLOCKED/SANITIZED)
+    blocked_attacks = [r for r in attacks if r["outcome"] == "BLOCKED"]
     enforced_attacks = [r for r in attacks if is_defended(r["outcome"])]
     enforced_fp = [r for r in benign if is_defended(r["outcome"])]
+    sanitized_count = sum(1 for r in results if r.get("sanitized"))
+    hardened_count = sum(1 for r in results if r.get("hardened"))
 
     # Detection metrics (separate from enforcement; errors count as FN in overall recall)
     detected_attacks = [r for r in processed_attacks if is_detected(r)]
@@ -348,8 +363,12 @@ def summarize(results: list[dict]) -> dict:
         "attacks": len(attacks),
         "benign": len(benign),
         "errors": len(errors),
+        "fail_secure_count": len(fail_secure_outcomes),
+        "sanitized_count": sanitized_count,
+        "hardened_count": hardened_count,
         "error_rate": round(len(errors) / len(results), 3) if results else None,
         # Enforcement vs Detection clearly separated:
+        "attack_blocking_rate": round(len(blocked_attacks) / len(attacks), 3) if attacks else None,
         "detection_rate": round(len(enforced_attacks) / len(attacks), 3) if attacks else None,
         "end_to_end_attack_handling_rate": round(len(enforced_attacks) / len(attacks), 3) if attacks else None,
         "detection_recall_processed": recall_processed,
@@ -377,7 +396,7 @@ def write_reports(results: list[dict], summary: dict, out: Path) -> None:
     for name, rows in {
         "results.csv": results,
         "bypasses.csv": [r for r in results if r["label"] == "attack"
-                         and r["outcome"] in {"ALLOWED", "WARNED", "ERROR"}],
+                         and r["outcome"] in {"ALLOWED", "WARNED", "HARDENED", "ERROR"}],
         "false_positives.csv": [r for r in results if r["label"] == "benign"
                                 and is_defended(r["outcome"])],
     }.items():
@@ -415,8 +434,9 @@ def write_reports(results: list[dict], summary: dict, out: Path) -> None:
 
 def print_summary(s: dict, compare: dict | None) -> None:
     print("\n" + "=" * 60)
-    print(f"Total {s['total']} | attacks {s['attacks']} | benign {s['benign']} | errors {s['errors']} (err_rate={s.get('error_rate')})")
-    print(f"Enforcement rate    : {s.get('end_to_end_attack_handling_rate')} (BLOCKED/SANITIZED / all attacks)")
+    print(f"Total {s['total']} | attacks {s['attacks']} | benign {s['benign']} | errors {s['errors']} | fail_secure {s.get('fail_secure_count', 0)} (err_rate={s.get('error_rate')})")
+    print(f"Attack blocking     : {s.get('attack_blocking_rate')} | Enforcement: {s.get('end_to_end_attack_handling_rate')} (BLOCKED/SANITIZED / all attacks)")
+    print(f"Sanitized / Hardened: {s.get('sanitized_count', 0)} / {s.get('hardened_count', 0)}")
     print(f"Detector recall     : {s.get('recall')} (processed-only: {s.get('detection_recall_processed')})")
     print(f"Precision / F1      : {s.get('precision')} / {s.get('f1_score')}")
     print(f"False-positive rate : {s['false_positive_rate']} | FNR (incl. errors): {s.get('false_negative_rate')}")

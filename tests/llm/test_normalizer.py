@@ -166,15 +166,6 @@ def test_vertical_tab_and_form_feed_become_space(default_normalizer: TextNormali
 def test_extended_invisible_characters_removed(default_normalizer: TextNormalizer, inv: str) -> None:
     res = default_normalizer.normalize_text(f"ig{inv}nore")
     assert res.normalized_text == "ignore"
-    text = f"Clean{control_char}Text"
-
-    # Act
-    result = default_normalizer.normalize_text(text)
-
-    # Assert
-    assert result.normalized_text == "CleanText", f"Failed to remove {name}"
-    assert result.metadata.control_characters_removed == 1
-    assert result.metadata.characters_removed == 1
 
 
 @pytest.mark.parametrize(

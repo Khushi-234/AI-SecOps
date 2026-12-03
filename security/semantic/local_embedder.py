@@ -17,9 +17,11 @@ class SentenceTransformerEmbedder:
 
     def __init__(self, config: SemanticConfig | None = None) -> None:
         self.config = config or SemanticConfig()
+        if not self.config.model_path or not str(self.config.model_path).strip():
+            raise ValueError("SemanticConfig.model_path must be a non-empty local path or model identifier.")
         if self.config.local_files_only:
-            os.environ.setdefault("HF_HUB_OFFLINE", "1")
-            os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
+            os.environ["HF_HUB_OFFLINE"] = "1"
+            os.environ["TRANSFORMERS_OFFLINE"] = "1"
 
         try:
             from sentence_transformers import SentenceTransformer

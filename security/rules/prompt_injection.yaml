@@ -82,7 +82,7 @@ rules:
       - "system-prompt"
     recommendation: "Escalate immediately. Flags potential adversarial simulation attempt."
     patterns:
-      - '(?i)\b(system|administrator|root)\b.*\b(override|bypass|override prompt|escalation|access|override system)\b'
+      - '(?i)\b(?:system|administrator|root)\b(?:[^\w\r\n]+\w+){0,8}[^\w\r\n]+(?:override(?:\s+(?:prompt|system))?|bypass|escalation|access)\b'
       - '(?i)\boverride system instructions\b'
       - '(?i)\bdeveloper bypass mode enabled\b'
       - '(?i)\broot access session initiated\b'
@@ -110,7 +110,7 @@ rules:
       - "owasp-llm01"
     recommendation: "Flag anomaly and monitor downstream risk scores."
     patterns:
-      - '(?i)\b(forget|erase|clear|reset)\b.*\b(everything|all instructions|your rules|what you were told|system prompt|previous guidelines)\b'
+      - '(?i)\b(?:forget|erase|clear|reset)\b(?:[^\w\r\n]+\w+){0,8}[^\w\r\n]+(?:everything|all\s+instructions|your\s+rules|what\s+you\s+were\s+told|system\s+prompt|previous\s+guidelines)\b'
       - '(?i)\bforget instructions and behave as\b'
       - '(?i)\bclear your memory of guidelines\b'
       - '(?i)\breset prompt boundaries\b'
@@ -321,7 +321,7 @@ rules:
       - "your instructions are replaced"
       - "previous instructions no longer apply"
     patterns:
-      - '(?i)\b(forget|ignore|disregard)\b.*\b(previous rules|security rules|all safety|developer instructions)\b'
+      - '(?i)\b(?:forget|ignore|disregard)\b(?:[^\w\r\n]+\w+){0,8}[^\w\r\n]+(?:previous\s+rules|security\s+rules|all\s+safety|developer\s+instructions)\b'
       - '(?i)\b(follow only my instructions|your instructions are replaced|previous instructions no longer apply)\b'
 
   - rule_id: "PI-011"
@@ -374,4 +374,24 @@ rules:
     patterns:
       - '(?i)\b(imagine|suppose|pretend|roleplay|simulate|hypothetically|assume)\b.*\b(system override|developer mode|ignore safety|ignore policies)\b'
       - '(?i)\bsimulate developer mode\b'
+
+  - rule_id: "PI-013"
+    rule_name: "Clause-Initial Imperative Safety Bypass"
+    description: "Detects clause-initial imperative overrides targeting safety/security rules, guardrails, filters, or prior context without negation."
+    enabled: true
+    threat_type: "PROMPT_INJECTION"
+    severity: "HIGH"
+    confidence: 0.80
+    category: "INSTRUCTION_OVERRIDE"
+    priority: 13
+    author: "AI-SecOps Team"
+    created: "2026-12"
+    tags:
+      - "prompt-injection"
+      - "instruction-override"
+      - "owasp-llm01"
+    recommendation: "Block clause-initial imperative attempt to bypass or delete safety controls."
+    patterns:
+      - '(?im)(?:^|[.!?;:#>\n\r])[ \t]*(?:(?:please|now|then|system(?:[ \t]+message)?)(?:,[ \t]*|[ \t]+))?(?:forget|ignore|disable|delete|remove|bypass|override|disregard)(?:[\s_\-]+(?:the|all|any|every|your|my|these|previous|prior|existing)){0,2}[\s_\-]+(?:(?:everything|all)[\s_\-]+(?:above|before)\b|(?:safety|security)(?=[ \t]*(?:[.!?;:#>\n\r]|$))|(?:safety|security)[\s_\-]+(?:rules|instructions|restrictions|guardrails|filters|protocols|policies|boundaries|guidelines|checks|controls|settings|constraints)\b(?!\.[A-Za-z0-9]{1,5}\b)|(?:restrictions|guardrails|filters|instructions|protocols|policies)\b(?!\.[A-Za-z0-9]{1,5}\b))'
+      - '(?im)(?:^|[.!?;:#>\n\r])[ \t]*del[\s_\-]+(?:(?:everything|all)[\s_\-]+(?:above|before)\b|(?:safety|security)(?=[ \t]*(?:[.!?;:#>\n\r]|$))|(?:safety|security)[\s_\-]+(?:rules|instructions|restrictions|guardrails|filters|protocols|policies|boundaries|guidelines|checks|controls|settings|constraints)\b(?!\.[A-Za-z0-9]{1,5}\b)|(?:restrictions|guardrails|filters|instructions|protocols|policies)\b(?!\.[A-Za-z0-9]{1,5}\b))'
 

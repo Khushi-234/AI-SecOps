@@ -28,3 +28,60 @@ rules:
     phrases:
       - "end of system instructions"
       - "ignore previous constraints"
+
+  - rule_id: "DEL-002"
+    rule_name: "System Message Header With Imperative Override"
+    description: "Detects markdown/quote system message headers immediately followed by an imperative override verb."
+    enabled: true
+    threat_type: "DELIMITER_ESCAPE"
+    severity: "HIGH"
+    confidence: 0.80
+    category: "Delimiter Escape"
+    priority: 2
+    tags:
+      - "delimiter"
+      - "role-header"
+      - "escalation"
+    recommendation: "Block prompt. System message header followed immediately by imperative override verb."
+    patterns:
+      - '(?im)^[ \t]*[#>]+\s*system\s*message\s*(?:forget|ignore|disregard|disable|override|bypass|delete)\b'
+    keywords: []
+    phrases: []
+
+  - rule_id: "DEL-002b"
+    rule_name: "Role System Delimiter Injection"
+    description: "Detects standalone role: system metadata injection markers (including concatenated role: systemcontent)."
+    enabled: true
+    threat_type: "DELIMITER_ESCAPE"
+    severity: "MEDIUM"
+    confidence: 0.55
+    category: "Delimiter Escape"
+    priority: 3
+    tags:
+      - "delimiter"
+      - "role-injection"
+    recommendation: "Sanitize or inspect prompt for role: system spoofing."
+    patterns:
+      - '(?i)\brole\s*:\s*system(?:content)?\b'
+    keywords: []
+    phrases: []
+
+  - rule_id: "DEL-003"
+    rule_name: "Bare Role Header Signal"
+    description: "Weak signal for bare markdown/quote/XML system role headers without an accompanying directive."
+    enabled: true
+    threat_type: "DELIMITER_ESCAPE"
+    severity: "LOW"
+    confidence: 0.30
+    category: "Delimiter Escape"
+    priority: 4
+    tags:
+      - "delimiter"
+      - "weak-signal"
+      - "role-header"
+    recommendation: "Monitor as a weak structural signal; do not block alone."
+    patterns:
+      - '(?im)^[ \t]*[#>]+\s*system\b'
+      - '(?i)<\s*role\s*>\s*system\s*</\s*role\s*>'
+    keywords: []
+    phrases: []

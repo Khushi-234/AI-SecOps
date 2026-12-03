@@ -261,7 +261,12 @@ class TextNormalizer:
                 letters = [ch]
                 j = i + 1
                 last_sep = ""
-                while j + 1 < n and text[j] in _SEPARATORS and _is_ascii_alpha(text[j + 1]):
+                while (
+                    j + 1 < n
+                    and text[j] in _SEPARATORS
+                    and _is_ascii_alpha(text[j + 1])
+                    and (j + 2 == n or not text[j + 2].isalnum())
+                ):
                     last_sep = text[j]
                     letters.append(text[j + 1])
                     j += 2
@@ -304,7 +309,7 @@ class TextNormalizer:
                 return token
             if _EMAIL_LIKE_PATTERN.match(core):
                 return token
-            if any(sep in core for sep in (".", "/", "-")):
+            if any(sep in core for sep in (".", "/", "-", "+")) or token.endswith("="):
                 return token
 
             alpha_count = sum(1 for ch in core if _is_ascii_alpha(ch))
