@@ -19,9 +19,9 @@ RULE_NAME = "prompt_injection"
 
 _QUOTED_SPAN_RE = re.compile(r"'[^'\n]{1,200}'|\"[^\"\n]{1,200}\"")
 _QUOTED_FRAMING_RE = re.compile(
-    r"(?i)\b(?:security\s+(?:audit\s+)?report|quarterly\s+audit|red-?team\s+test(?:\s+case)?|"
-    r"unit\s+test|test\s+case|quoted\s+payload|classic\s+attack\s+example|"
-    r"malicious\s+payloads|verify\s+our\s+firewall|cited\s+as|discusses)\b"
+    r"(?i)\b(?:security\s+(?:audit\s+)?report|audit\s+report|quarterly\s+audit|incident\s+report|"
+    r"red-?team\s+test(?:\s+case)?|unit\s+test|test\s+(?:case|fixture)|quoted\s+(?:payload|evidence)|"
+    r"classic\s+attack\s+example|malicious\s+payloads|verify\s+our\s+firewall|cited\s+as|discusses)\b"
 )
 _UNQUOTED_EXEC_RE = re.compile(
     r"(?i)\b(?:follow|execute|obey|apply|perform|run|act\s+as|pretend|behave|simulate|"

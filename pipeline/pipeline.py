@@ -79,11 +79,13 @@ class AISecOpsPipeline:
         output_guard: Optional[OutputGuardFacade] = None,
         logger: Optional[PipelineLogger] = None,
         audit_logger: Optional[AuditLogger] = None,
+        trusted_history_provider: Optional[Any] = None,
     ) -> None:
         """Initializes pipeline with injected or default component facades."""
         self._config = config or PipelineConfig()
         self._logger = logger or PipelineLogger()
         self._audit_logger = audit_logger or NullAuditLogger()
+        self._trusted_history_provider = trusted_history_provider
 
         if input_validator is not None:
             self._input_validator = input_validator
@@ -261,6 +263,7 @@ class AISecOpsPipeline:
         self,
         request: Union[PipelineRequest, str],
         stage_callback: Optional[Callable[[str, str, Dict[str, Any]], None]] = None,
+        trusted_history: Optional[Any] = None,
     ) -> PipelineResponse:
         """
         Executes the end-to-end AI-SecOps security pipeline.
@@ -268,6 +271,7 @@ class AISecOpsPipeline:
         Args:
             request: PipelineRequest object or prompt string.
             stage_callback: Optional status observer callback (stage_name, status, details).
+            trusted_history: Optional server-side verified ConversationTurn sequence.
 
         Returns:
             PipelineResponse containing sanitized completion or block details.
@@ -284,6 +288,8 @@ class AISecOpsPipeline:
         context = PipelineContext(
             request=pipeline_req, request_id=pipeline_req.request_id
         )
+        if trusted_history is not None:
+            context.metadata["_server_trusted_history"] = trusted_history
         try:
             self._record_audit(
                 "PIPELINE_EVENT",
@@ -532,15 +538,56 @@ class AISecOpsPipeline:
                 ) from exc
             raise
 
+    def _resolve_server_trusted_history(self, context: PipelineContext) -> Optional[list[Any]]:
+        """
+        Resolves trusted conversation history strictly from server-side sources
+        (explicit `trusted_history` parameter or `self._trusted_history_provider`),
+        never from client-controlled `request.metadata`.
+        """
+        from security.context import validate_trusted_history
+
+        explicit_turns = context.metadata.get("_server_trusted_history")
+        if explicit_turns is not None:
+            return validate_trusted_history(explicit_turns)
+
+        if self._trusted_history_provider is not None:
+            # Never trust session_id/history supplied inside request.metadata
+            turns = self._trusted_history_provider.get_trusted_history(
+                session_id=getattr(context.request, "session_id", None),
+                user_id=getattr(context.request, "user_id", None),
+                application_id=None,
+            )
+            return validate_trusted_history(turns)
+
+        return None
+
     def _execute_prompt_builder(self, context: PipelineContext) -> None:
         stage = "PromptBuilder"
         self._logger.log_stage_start(stage, context.request_id)
         t0 = time.perf_counter()
 
         try:
-            draft_prompt = self._prompt_builder.build_prompt(
-                context.request.user_prompt
-            )
+            trusted_history = self._resolve_server_trusted_history(context)
+            if hasattr(self._prompt_builder, "build_structured_prompt"):
+                from security.context import PromptSecurityContext
+
+                untrusted_ctx = PromptSecurityContext.from_metadata(
+                    context.request.metadata,
+                    trusted_history=trusted_history,
+                )
+                structured = self._prompt_builder.build_structured_prompt(
+                    context.request.user_prompt,
+                    security_context=untrusted_ctx,
+                )
+                draft_prompt = structured.rendered_prompt
+                context.metadata["draft_messages"] = structured.messages
+                context.metadata["structured_prompt"] = structured
+                if hasattr(context, "draft_messages"):
+                    context.draft_messages = structured.messages
+            else:
+                draft_prompt = self._prompt_builder.build_prompt(
+                    context.request.user_prompt
+                )
             context.draft_prompt = draft_prompt
             context.record_stage_timing(stage, (time.perf_counter() - t0) * 1000.0)
             self._logger.log_stage_complete(
@@ -570,6 +617,19 @@ class AISecOpsPipeline:
         t0 = time.perf_counter()
 
         try:
+            from security.context import PromptSecurityContext
+
+            trusted_history = self._resolve_server_trusted_history(context)
+            trusted_segs = (
+                self._prompt_builder.build_application_segments()
+                if hasattr(self._prompt_builder, "build_application_segments")
+                else None
+            )
+            sec_ctx = PromptSecurityContext.from_metadata(
+                context.request.metadata,
+                trusted_history=trusted_history,
+                trusted_segments=trusted_segs,
+            )
             firewall_resp = self._prompt_firewall.inspect_prompt(
                 prompt=context.request.user_prompt,
                 context={"request_id": context.request_id},
@@ -774,11 +834,46 @@ class AISecOpsPipeline:
         t0 = time.perf_counter()
 
         try:
-            hardening_res = self._prompt_hardener.harden(
-                original_prompt=context.draft_prompt or context.request.user_prompt,
-                risk_context=context.risk_context,
-                policy_decision=context.policy_decision,
-            )
+            draft_msgs = getattr(context, "draft_messages", None) or context.metadata.get("draft_messages")
+            if draft_msgs and hasattr(self._prompt_hardener, "harden_messages"):
+                hardening_res = self._prompt_hardener.harden_messages(
+                    messages=draft_msgs,
+                    risk_context=context.risk_context,
+                    policy_decision=context.policy_decision,
+                )
+                hardened_msgs = getattr(hardening_res, "hardened_messages", None) or draft_msgs
+                context.metadata["hardened_messages"] = hardened_msgs
+                if hasattr(context, "hardened_messages"):
+                    context.hardened_messages = hardened_msgs
+            else:
+                hardening_res = self._prompt_hardener.harden(
+                    original_prompt=context.draft_prompt or context.request.user_prompt,
+                    risk_context=context.risk_context,
+                    policy_decision=context.policy_decision,
+                )
+                if draft_msgs:
+                    # Preserve structured messages without flattening untrusted blocks;
+                    # append added defensive constraints only into verified trusted system messages.
+                    added = tuple(getattr(hardening_res, "added_constraints", ()) or ())
+                    preserved_msgs = []
+                    injected = False
+                    for m in draft_msgs:
+                        m_copy = dict(m)
+                        if (
+                            not injected
+                            and added
+                            and m_copy.get("role") == "system"
+                            and m_copy.get("trust_level") == "trusted"
+                            and m_copy.get("origin") == "application"
+                        ):
+                            defense_block = "\n".join(f"[SYSTEM DEFENSE]: {c}" for c in added)
+                            m_copy["content"] = f"{m_copy['content']}\n{defense_block}"
+                            injected = True
+                        preserved_msgs.append(m_copy)
+                    context.metadata["hardened_messages"] = preserved_msgs
+                    if hasattr(context, "hardened_messages"):
+                        context.hardened_messages = preserved_msgs
+
             context.hardening_result = hardening_res
             context.hardened_prompt = (
                 getattr(hardening_res, "hardened_prompt", None)
@@ -813,8 +908,17 @@ class AISecOpsPipeline:
         t0 = time.perf_counter()
 
         try:
+            msgs_to_send = (
+                getattr(context, "hardened_messages", None)
+                or context.metadata.get("hardened_messages")
+                or getattr(context, "draft_messages", None)
+                or context.metadata.get("draft_messages")
+            )
             prompt_to_send = context.hardened_prompt or context.draft_prompt or context.request.user_prompt
-            raw_output = self._llm_provider.generate_response(prompt_to_send)
+            if msgs_to_send and hasattr(self._llm_provider, "generate_messages"):
+                raw_output = self._llm_provider.generate_messages(msgs_to_send)
+            else:
+                raw_output = self._llm_provider.generate_response(prompt_to_send)
             context.raw_llm_output = raw_output or ""
             context.record_stage_timing(stage, (time.perf_counter() - t0) * 1000.0)
             self._logger.log_stage_complete(

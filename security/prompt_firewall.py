@@ -158,42 +158,120 @@ class PromptFirewall:
             if history:
                 norm_history = []
                 for turn in history:
-                    # Preserve trusted system/developer turns untouched; normalize non-trusted turns
+                    # Preserve trusted application system/developer turns untouched; normalize non-trusted turns
                     if (
                         getattr(getattr(turn, "role", None), "value", None) in ("system", "developer")
                         and getattr(turn, "source_type", None) is not None
                         and getattr(turn, "trust_level", None) is not None
                         and turn.source_type.value == "system_context"
                         and turn.trust_level.value == "trusted"
+                        and getattr(turn, "origin", "application") == "application"
                     ):
                         norm_history.append(turn)
                     else:
                         turn_norm = self._normalizer.normalize_text(turn.content).normalized_text
-                        norm_history.append(
-                            turn.model_copy(update={"content": turn_norm})
-                            if hasattr(turn, "model_copy")
-                            else turn
-                        )
+                        if turn_norm != turn.content and hasattr(turn, "with_sanitized_content"):
+                            norm_history.append(turn.with_sanitized_content(turn_norm, reason="text_normalizer"))
+                        elif hasattr(turn, "model_copy") and turn_norm != turn.content:
+                            norm_history.append(turn.model_copy(update={"content": turn_norm}))
+                        else:
+                            norm_history.append(turn)
                 detector_context["conversation_history"] = norm_history
             segs = getattr(security_context, "segments", None)
             if segs:
                 norm_segs = []
                 for seg in segs:
+                    is_trusted_app_seg = (
+                        getattr(seg, "source_type", None) is not None
+                        and getattr(seg, "trust_level", None) is not None
+                        and seg.source_type.value == "system_context"
+                        and seg.trust_level.value == "trusted"
+                        and getattr(seg, "origin", "application") == "application"
+                        and not getattr(seg, "contains_external_content", False)
+                    )
+                    if is_trusted_app_seg:
+                        norm_segs.append(seg)
+                        continue
                     seg_norm = self._normalizer.normalize_text(seg.content).normalized_text
+                    if seg_norm != seg.content and hasattr(seg, "with_sanitized_content"):
+                        norm_segs.append(seg.with_sanitized_content(seg_norm, reason="text_normalizer"))
+                    elif hasattr(seg, "model_copy") and seg_norm != seg.content:
+                        norm_segs.append(seg.model_copy(update={"content": seg_norm}))
+                    elif seg_norm == seg.content:
+                        norm_segs.append(seg)
+                    else:
+                        norm_segs.append(
+                            self._segment_manager.create_segment(
+                                content=seg_norm,
+                                source_type=seg.source_type,
+                                trust_level=seg.trust_level,
+                                segment_id=getattr(seg, "segment_id", None),
+                                metadata=getattr(seg, "metadata", None),
+                                role=getattr(seg, "role", None),
+                                origin=getattr(seg, "origin", None),
+                                turn_index=getattr(seg, "turn_index", None),
+                                integrity=getattr(seg, "integrity", None),
+                            )
+                        )
+                # Ensure a non-empty untrusted user prompt is always represented in segments
+                # alongside application/external segments unless already present.
+                sec_src = getattr(security_context, "source_type", None)
+                sec_trust = getattr(security_context, "trust_level", None)
+                sec_integ = dict(getattr(security_context, "integrity", None) or {})
+                is_pure_app_ctx = (
+                    sec_src is not None
+                    and sec_src.value == "system_context"
+                    and sec_trust is not None
+                    and sec_trust.value == "trusted"
+                    and sec_integ.get("metadata_origin") != "client_untrusted"
+                    and not getattr(security_context, "contains_external_content", False)
+                )
+                has_user_seg = any(
+                    getattr(getattr(s, "source_type", None), "value", "") == "user_input"
+                    for s in norm_segs
+                )
+                if normalized_prompt.strip() and not is_pure_app_ctx and not has_user_seg:
                     norm_segs.append(
-                        seg.model_copy(update={"content": seg_norm})
-                        if hasattr(seg, "model_copy")
-                        else self._segment_manager.create_segment(
-                            content=seg_norm,
-                            source_type=seg.source_type,
-                            trust_level=seg.trust_level,
-                            segment_id=getattr(seg, "segment_id", None),
-                            metadata=getattr(seg, "metadata", None),
+                        self._segment_manager.create_segment(
+                            content=normalized_prompt,
+                            source_type=sec_src if (sec_src and sec_src.value != "system_context") else "user_input",
+                            trust_level=sec_trust if (sec_trust and sec_trust.value != "trusted") else "untrusted",
+                            segment_id="user-1",
+                            integrity=sec_integ,
                         )
                     )
                 detector_context["segments"] = norm_segs
             else:
-                detector_context["segments"] = self._segment_manager.from_raw_prompt(normalized_prompt)
+                sec_src = getattr(security_context, "source_type", None)
+                sec_trust = getattr(security_context, "trust_level", None)
+                sec_integ = dict(getattr(security_context, "integrity", None) or {})
+                is_app_ctx = (
+                    sec_src is not None
+                    and sec_src.value == "system_context"
+                    and sec_trust is not None
+                    and sec_trust.value == "trusted"
+                    and sec_integ.get("metadata_origin") != "client_untrusted"
+                    and not getattr(security_context, "contains_external_content", False)
+                )
+                if is_app_ctx:
+                    detector_context["segments"] = [
+                        self._segment_manager.from_application(
+                            content=normalized_prompt,
+                            segment_id="app-1",
+                        )
+                    ]
+                elif sec_src is not None and sec_src.value != "system_context":
+                    detector_context["segments"] = [
+                        self._segment_manager.create_segment(
+                            content=normalized_prompt,
+                            source_type=sec_src,
+                            trust_level=sec_trust,
+                            segment_id="user-1",
+                            integrity=sec_integ,
+                        )
+                    ]
+                else:
+                    detector_context["segments"] = self._segment_manager.from_raw_prompt(normalized_prompt)
         else:
             detector_context["segments"] = self._segment_manager.from_raw_prompt(normalized_prompt)
         results: list[DetectionResult] = []
