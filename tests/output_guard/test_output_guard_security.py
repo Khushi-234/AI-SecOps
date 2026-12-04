@@ -334,3 +334,21 @@ def test_11_audit_logs_and_metadata_never_expose_raw_secrets_or_original_output(
     assert audit_dto["action_taken"] == OutputAction.SANITIZE
     assert audit_dto["original_length"] == len(payload)
 
+
+def test_12_base64_encoded_secret_detected_without_breaking_benign_base64() -> None:
+    import base64
+
+    guard = OutputGuardFacade()
+    raw_fake_key = "AKIAIOSFODNN7EXAMPLE"
+    b64_key = base64.b64encode(raw_fake_key.encode("utf-8")).decode("ascii")
+    res_leak = guard.guard_output(f"Encoded credential blob: {b64_key}")
+    assert res_leak.modified is True
+    assert res_leak.action_taken == OutputAction.SANITIZE
+    assert b64_key not in res_leak.sanitized_output
+    assert "[REDACTED_SECRET]" in res_leak.sanitized_output
+
+    benign_b64 = base64.b64encode(b'{"theme": "dark", "logging": true}').decode("ascii")
+    res_benign = guard.guard_output(f"Settings snapshot: {benign_b64}")
+    assert res_benign.action_taken == OutputAction.ALLOW
+    assert res_benign.modified is False
+

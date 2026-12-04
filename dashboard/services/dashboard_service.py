@@ -24,13 +24,18 @@ class DashboardService:
     Ensures Streamlit components do NOT execute direct SQL queries.
     """
 
-    def __init__(self, repository: Optional[AuditRepository] = None) -> None:
+    def __init__(
+        self,
+        repository: Optional[AuditRepository] = None,
+        trusted_history_provider: Optional[Any] = None,
+    ) -> None:
         if repository:
             self.repo = repository
         else:
             config = DatabaseConfig()
             self.db_manager = PostgresConnectionManager(config=config)
             self.repo = AuditRepository(connection_manager=self.db_manager)
+        self._trusted_history_provider = trusted_history_provider
         self._pipeline: Optional[AISecOpsPipeline] = None
 
     def get_pipeline(self) -> AISecOpsPipeline:
@@ -52,12 +57,16 @@ class DashboardService:
                 fail_secure=True,
             )
 
-            self._pipeline = (
+            builder = (
                 AISecOpsPipelineBuilder()
                 .with_prompt_firewall(firewall)
                 .with_audit_logger(audit_logger)
-                .build()
             )
+            if self._trusted_history_provider is not None:
+                builder = builder.with_trusted_history_provider(
+                    self._trusted_history_provider
+                )
+            self._pipeline = builder.build()
         return self._pipeline
 
     def execute_query(

@@ -539,3 +539,58 @@ def validate_trusted_history(
             raise ValueError(f"Trusted history turn {turn.turn_index} failed integrity verification.")
         validated.append(turn)
     return _bound_conversation_history(validated)
+
+
+class InMemoryTrustedHistoryProvider:
+    """
+    Concrete application-controlled server-side TrustedHistoryProvider store.
+    Keys verified ConversationTurn sequences by (session_id, user_id, application_id)
+    and never accepts unverified client metadata.
+    """
+
+    def __init__(self) -> None:
+        self._sessions: Dict[tuple[Optional[str], Optional[str], Optional[str]], List[ConversationTurn]] = {}
+
+    @staticmethod
+    def _key(
+        session_id: Optional[str],
+        user_id: Optional[str],
+        application_id: Optional[str],
+    ) -> tuple[Optional[str], Optional[str], Optional[str]]:
+        return (session_id, user_id, application_id)
+
+    def add_turn(
+        self,
+        turn: ConversationTurn,
+        *,
+        session_id: Optional[str] = None,
+        user_id: Optional[str] = None,
+        application_id: Optional[str] = None,
+    ) -> ConversationTurn:
+        if not isinstance(turn, ConversationTurn):
+            raise ValueError("turn must be a ConversationTurn.")
+        if not turn.verify_integrity():
+            raise ValueError("Cannot store turn failing integrity verification.")
+        key = self._key(session_id, user_id, application_id)
+        turns = self._sessions.setdefault(key, [])
+        turns.append(turn)
+        return turn
+
+    def get_trusted_history(
+        self,
+        *,
+        session_id: Optional[str] = None,
+        user_id: Optional[str] = None,
+        application_id: Optional[str] = None,
+    ) -> Sequence[ConversationTurn]:
+        turns = self._sessions.get(self._key(session_id, user_id, application_id), ())
+        return validate_trusted_history(list(turns))
+
+    def clear_session(
+        self,
+        *,
+        session_id: Optional[str] = None,
+        user_id: Optional[str] = None,
+        application_id: Optional[str] = None,
+    ) -> None:
+        self._sessions.pop(self._key(session_id, user_id, application_id), None)

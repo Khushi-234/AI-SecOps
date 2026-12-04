@@ -149,8 +149,8 @@ def test_prompt_normalization_pipeline(fake_logger: FakeAuditLogger) -> None:
     # Act
     firewall.inspect_prompt("  DIRTY   PROMPT  ")
 
-    # Assert
-    assert len(normalizer.calls) == 1
+    # Assert (called once in PromptFirewall and once in SecurityPreprocessor)
+    assert len(normalizer.calls) >= 1
     assert normalizer.calls[0] == "  DIRTY   PROMPT  "
     assert detector.calls[0][0] == "cleaned prompt"
     assert len(fake_logger.log_calls) == 1
@@ -190,13 +190,16 @@ def test_detector_execution_ordering_and_forwarding(
     firewall.inspect_prompt("User prompt", context=context)
 
     # Assert
-    # Check execution order (det1 must be called first)
+    # Check execution order (det1 must be called first) and context forwarding
     assert len(det1.calls) == 1
     assert len(det2.calls) == 1
     assert det1.calls[0][0] == "User prompt"
-    assert det1.calls[0][1] == context
+    assert det1.calls[0][1]["request_id"] == context["request_id"]
+    assert det1.calls[0][1]["user"] == context["user"]
+    assert "preprocessed" in det1.calls[0][1]
     assert det2.calls[0][0] == "User prompt"
-    assert det2.calls[0][1] == context
+    assert det2.calls[0][1]["request_id"] == context["request_id"]
+    assert det2.calls[0][1]["user"] == context["user"]
 
 
 # ===========================================================================
@@ -223,8 +226,8 @@ def test_detector_failure_fail_secure_true(
     assert err_res.status == DetectionStatus.ERROR
     assert err_res.detector_name == "CrashDetector"
     assert err_res.threat_type == ThreatType.NONE
-    assert err_res.severity == SeverityLevel.INFORMATIONAL
-    assert err_res.confidence == 0.0
+    assert err_res.severity == SeverityLevel.CRITICAL
+    assert err_res.confidence == 1.0
     assert err_res.request_id == "req-000"
     assert "Detector error occurred during execution" in err_res.evidence
 

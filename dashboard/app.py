@@ -255,6 +255,52 @@ def render_execution_result_and_report(
         )
     st.dataframe(stage_rows, width="stretch")
 
+    # DETECTION EVIDENCE, HARDENING & OUTPUT GUARD VALIDATION
+    findings = resp.metadata.get("detector_findings", []) or []
+    triggered_findings = [
+        f
+        for f in findings
+        if str(f.get("threat_type", "NONE")).upper() not in ("NONE", "CLEAN", "")
+        or str(f.get("detection_status", "SUCCESS")).upper() == "ERROR"
+    ]
+    og_action = resp.metadata.get("output_guard_action") or (
+        "BLOCK" if resp.blocked_by == "OutputGuard" else ("SANITIZE" if resp.applied_sanitization else "ALLOW")
+    )
+
+    ev_col1, ev_col2 = st.columns(2)
+    with ev_col1:
+        st.markdown("##### 🛡️ Hardening & Policy")
+        st.write(
+            {
+                "applied_hardening": resp.applied_hardening,
+                "warnings": resp.warnings,
+            }
+        )
+    with ev_col2:
+        st.markdown("##### 🧹 Output Guard Validation")
+        st.write(
+            {
+                "output_guard_action": og_action,
+                "applied_sanitization": resp.applied_sanitization,
+                "residual_blocked": bool(resp.metadata.get("residual_blocked", False)),
+            }
+        )
+
+    if triggered_findings:
+        st.markdown("##### 🔎 Detection Evidence")
+        evidence_rows = [
+            {
+                "Detector": f.get("detector_name"),
+                "Status": f.get("detection_status"),
+                "Threat Type": f.get("threat_type"),
+                "Severity": f.get("severity"),
+                "Confidence": f"{float(f.get('confidence', 0.0)):.2f}",
+                "Rule / Category": f.get("rule_id") or f.get("matched_category") or "-",
+            }
+            for f in triggered_findings
+        ]
+        st.dataframe(evidence_rows, width="stretch")
+
     # SECTION 5: LIVE DATABASE / AUDIT INFORMATION
     events = service.get_request_details(resp.request_id)
     with st.expander(f"📜 View Live PostgreSQL Audit Log ({len(events)} Persisted Events)"):
