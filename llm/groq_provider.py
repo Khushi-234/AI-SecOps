@@ -12,27 +12,43 @@ class GroqProvider(BaseLLMProvider):
     Supports legacy `generate_response()` and native multi-role `generate_messages()`.
     """
 
-    def __init__(self):
-        self.client = Groq(
-            api_key=settings.GROQ_API_KEY
-        )
+    def __init__(self, client: Any | None = None) -> None:
+        if client is not None:
+            self.client = client
+        else:
+            from groq import Groq
+            from config.settings import settings
+
+            self.client = Groq(api_key=settings.GROQ_API_KEY)
+
+    def _completion_params(self) -> Dict[str, Any]:
+        try:
+            from config.settings import settings
+
+            return {
+                "model": settings.MODEL_NAME,
+                "temperature": settings.TEMPERATURE,
+                "max_completion_tokens": settings.MAX_TOKENS,
+            }
+        except Exception:
+            return {
+                "model": "llama-3.3-70b-versatile",
+                "temperature": 0.2,
+                "max_completion_tokens": 2048,
+            }
 
     def generate_response(self, prompt: str) -> str:
         params = self._completion_params()
         completion = self.client.chat.completions.create(
-
-            model=settings.MODEL_NAME,
-
-            temperature=settings.TEMPERATURE,
-
-            max_completion_tokens=settings.MAX_TOKENS,
-
+            model=params["model"],
+            temperature=params["temperature"],
+            max_completion_tokens=params["max_completion_tokens"],
             messages=[
                 {
                     "role": "user",
-                    "content": prompt
+                    "content": prompt,
                 }
-            ]
+            ],
         )
         return completion.choices[0].message.content
 

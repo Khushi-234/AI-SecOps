@@ -4,7 +4,7 @@ Main Orchestration Module for Prompt Hardener.
 
 from __future__ import annotations
 
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 
 from prompt_hardener.config import HardenerConfig, DEFAULT_HARDENER_CONFIG
 from prompt_hardener.enums import HardeningAction
@@ -71,6 +71,52 @@ class PromptHardener:
         except ValueError:
             return HardeningAction.ALLOW
 
+    _UNTRUSTED_SOURCES = frozenset({
+        "user_input",
+        "retrieved_document",
+        "webpage",
+        "file",
+        "tool_output",
+    })
+
+    @classmethod
+    def _is_trusted_app_system_message(cls, message: Mapping[str, Any]) -> bool:
+        """Returns True iff message is an application-controlled trusted system message."""
+        role = str(message.get("role") or "").strip().lower()
+        trust_level = str(message.get("trust_level") or "").strip().lower()
+        origin = str(message.get("origin") or "").strip().lower()
+        source_type = str(message.get("source_type") or "").strip().lower()
+        return (
+            role == "system"
+            and trust_level == "trusted"
+            and origin == "application"
+            and source_type not in cls._UNTRUSTED_SOURCES
+        )
+
+    @staticmethod
+    def _copy_messages(messages: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+        copied: list[dict[str, Any]] = []
+        for idx, msg in enumerate(messages):
+            if not isinstance(msg, Mapping):
+                raise InvalidPromptError(f"Message at index {idx} must be a mapping.")
+            entry = dict(msg)
+            if isinstance(entry.get("integrity"), Mapping):
+                entry["integrity"] = dict(entry["integrity"])
+            copied.append(entry)
+        return copied
+
+    def _apply_injectors(
+        self, text: str, constraints: tuple[str, ...]
+    ) -> tuple[str, tuple[str, ...]]:
+        current = text
+        applied_injectors: list[str] = []
+        for injector in self.injectors:
+            enhanced = injector.inject(current, constraints)
+            if enhanced != current:
+                applied_injectors.append(injector.injector_id)
+                current = enhanced
+        return current, tuple(applied_injectors)
+
     def harden(
         self,
         original_prompt: str,
@@ -132,22 +178,16 @@ class PromptHardener:
             added_constraints = tuple(constraints)
 
             # Step B: Run Injectors Pipeline
-            current_prompt = original_prompt
-            applied_injectors: list[str] = []
-
-            for injector in self.injectors:
-                enhanced = injector.inject(current_prompt, added_constraints)
-                if enhanced != current_prompt:
-                    applied_injectors.append(injector.injector_id)
-                    current_prompt = enhanced
-
+            current_prompt, applied_injectors = self._apply_injectors(
+                original_prompt, added_constraints
+            )
             is_modified = (current_prompt != original_prompt)
 
             return HardeningResult(
                 original_prompt=original_prompt,
                 hardened_prompt=current_prompt,
                 action_taken=action,
-                applied_injectors=tuple(applied_injectors),
+                applied_injectors=applied_injectors,
                 added_constraints=added_constraints,
                 modified=is_modified,
                 metadata={
@@ -166,6 +206,130 @@ class PromptHardener:
                 added_constraints=(),
                 modified=False,
                 metadata={"error": str(exc), "fallback": True},
+            )
+
+    def harden_messages(
+        self,
+        messages: Sequence[Mapping[str, Any]],
+        risk_context: Any = None,
+        policy_decision: Any = None,
+    ) -> HardeningResult:
+        """
+        Hardens structured role-separated messages without flattening or promoting untrusted items.
+
+        Defensive instructions are injected strictly into verified application-controlled
+        trusted system messages while preserving all message roles, trust levels, and provenance.
+        """
+        if (
+            messages is None
+            or not isinstance(messages, Sequence)
+            or isinstance(messages, (str, bytes))
+            or len(messages) == 0
+        ):
+            raise InvalidPromptError("messages must be a non-empty sequence of message mappings.")
+
+        copied_messages = self._copy_messages(messages)
+        action = self._extract_action(policy_decision)
+
+        if action == HardeningAction.ALLOW:
+            return HardeningResult(
+                original_prompt="",
+                hardened_prompt="",
+                action_taken=action,
+                applied_injectors=(),
+                added_constraints=(),
+                modified=False,
+                hardened_messages=copied_messages,
+                metadata={
+                    "reason": "Action ALLOW: structured messages passed unmodified.",
+                    "structured_messages": True,
+                },
+            )
+
+        if action == HardeningAction.BLOCK:
+            return HardeningResult(
+                original_prompt="",
+                hardened_prompt="",
+                action_taken=action,
+                applied_injectors=(),
+                added_constraints=(),
+                modified=False,
+                hardened_messages=copied_messages,
+                metadata={
+                    "reason": "Action BLOCK: structured messages blocked without hardening.",
+                    "blocked": True,
+                    "structured_messages": True,
+                },
+            )
+
+        try:
+            added_constraints = tuple(
+                self.rule_engine.evaluate_rules(risk_context, policy_decision)
+            )
+            target_idx = next(
+                (
+                    idx
+                    for idx, msg in enumerate(copied_messages)
+                    if self._is_trusted_app_system_message(msg)
+                ),
+                None,
+            )
+
+            if target_idx is None:
+                return HardeningResult(
+                    original_prompt="",
+                    hardened_prompt="",
+                    action_taken=action,
+                    applied_injectors=(),
+                    added_constraints=added_constraints,
+                    modified=False,
+                    hardened_messages=copied_messages,
+                    metadata={
+                        "structured_messages": True,
+                        "trusted_system_target_missing": True,
+                        "constraints_count": len(added_constraints),
+                        "injectors_count": 0,
+                    },
+                )
+
+            original_sys = str(copied_messages[target_idx].get("content") or "")
+            enhanced_sys, applied_injectors = self._apply_injectors(
+                original_sys, added_constraints
+            )
+            copied_messages[target_idx]["content"] = enhanced_sys
+            is_modified = enhanced_sys != original_sys
+
+            return HardeningResult(
+                original_prompt="",
+                hardened_prompt="",
+                action_taken=action,
+                applied_injectors=applied_injectors,
+                added_constraints=added_constraints,
+                modified=is_modified,
+                hardened_messages=copied_messages,
+                metadata={
+                    "structured_messages": True,
+                    "hardened_system_segment": copied_messages[target_idx].get("segment_id"),
+                    "constraints_count": len(added_constraints),
+                    "injectors_count": len(applied_injectors),
+                },
+            )
+        except Exception as exc:
+            if self.config.raise_on_error:
+                raise HardeningError(f"Message hardening execution failed: {exc}") from exc
+            return HardeningResult(
+                original_prompt="",
+                hardened_prompt="",
+                action_taken=action,
+                applied_injectors=(),
+                added_constraints=(),
+                modified=False,
+                hardened_messages=self._copy_messages(messages),
+                metadata={
+                    "error": str(exc),
+                    "fallback": True,
+                    "structured_messages": True,
+                },
             )
 
 

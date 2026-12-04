@@ -59,6 +59,95 @@ class NullAuditLogger(AuditLogger):
         pass
 
 
+def build_default_detectors(settings_obj: Any = None) -> list[Any]:
+    """
+    Constructs the default PromptFirewall detector suite from configuration settings.
+
+    Includes core rule detectors, InstructionHierarchyProtector, conditional
+    ContextInjectionDetector (ENABLE_CONTEXT_DETECTION), and conditional
+    SemanticInjectionDetector (ENABLE_SEMANTIC_DETECTION, False by default).
+    """
+    if settings_obj is None:
+        from config.settings import settings as settings_obj
+
+    from security.base_detector import DetectorConfig
+    from security.instruction_hierarchy import InstructionHierarchyProtector
+    from security.detectors import (
+        ContextInjectionDetector,
+        DelimiterEscapeDetector,
+        EncodingDetector,
+        JailbreakDetector,
+        PromptInjectionDetector,
+        SecretExtractionDetector,
+        SemanticInjectionDetector,
+        ToolAbuseDetector,
+        UnicodeDetector,
+    )
+
+    detectors: list[Any] = [
+        PromptInjectionDetector(),
+        JailbreakDetector(),
+        UnicodeDetector(),
+        EncodingDetector(),
+        SecretExtractionDetector(),
+        DelimiterEscapeDetector(),
+        ToolAbuseDetector(),
+        InstructionHierarchyProtector(),
+    ]
+    if getattr(settings_obj, "ENABLE_CONTEXT_DETECTION", True):
+        detectors.append(
+            ContextInjectionDetector(
+                config=DetectorConfig(
+                    enabled=True,
+                    timeout_ms=getattr(settings_obj, "DETECTOR_TIMEOUT_MS", 1000),
+                    rule_file=getattr(settings_obj, "CONTEXT_RULES_PATH", "security/rules/context_rules.yaml"),
+                )
+            )
+        )
+    if getattr(settings_obj, "ENABLE_SEMANTIC_DETECTION", False):
+        from security.semantic import (
+            CalibrationThresholds,
+            ReferencePrototypeStore,
+            SemanticConfig,
+            SentenceTransformerEmbedder,
+        )
+
+        sem_cfg = SemanticConfig(
+            model_path=getattr(settings_obj, "SEMANTIC_MODEL_PATH", "sentence-transformers/all-MiniLM-L6-v2"),
+            model_revision=getattr(settings_obj, "SEMANTIC_MODEL_REVISION", None),
+            max_input_length=getattr(settings_obj, "SEMANTIC_MAX_INPUT_LENGTH", 1024),
+            batch_size=getattr(settings_obj, "SEMANTIC_BATCH_SIZE", 16),
+            timeout_ms=getattr(settings_obj, "SEMANTIC_TIMEOUT_MS", 1000),
+            attack_threshold=getattr(settings_obj, "SEMANTIC_ATTACK_THRESHOLD", 0.72),
+            benign_threshold=getattr(settings_obj, "SEMANTIC_BENIGN_THRESHOLD", 0.70),
+            margin_threshold=getattr(settings_obj, "SEMANTIC_MARGIN_THRESHOLD", 0.05),
+            local_files_only=getattr(settings_obj, "SEMANTIC_LOCAL_FILES_ONLY", True),
+            max_targets=getattr(settings_obj, "SEMANTIC_MAX_TARGETS", 32),
+            max_history_turns=getattr(settings_obj, "SEMANTIC_MAX_HISTORY_TURNS", 12),
+            max_turn_length=getattr(settings_obj, "SEMANTIC_MAX_TURN_LENGTH", 512),
+            max_history_chars=getattr(settings_obj, "SEMANTIC_MAX_HISTORY_CHARS", 4096),
+        )
+        embedder = SentenceTransformerEmbedder(config=sem_cfg)
+        ref_store = ReferencePrototypeStore.from_default_files(embedder)
+        detectors.append(
+            SemanticInjectionDetector(
+                config=DetectorConfig(
+                    enabled=True,
+                    timeout_ms=sem_cfg.timeout_ms,
+                ),
+                embedder=embedder,
+                reference_store=ref_store,
+                thresholds=CalibrationThresholds(
+                    attack_threshold=sem_cfg.attack_threshold,
+                    benign_threshold=sem_cfg.benign_threshold,
+                    margin_threshold=sem_cfg.margin_threshold,
+                ),
+                semantic_config=sem_cfg,
+            )
+        )
+    return detectors
+
+
 class AISecOpsPipeline:
     """
     Enterprise Orchestrator for AI-SecOps Framework runtime.
@@ -108,83 +197,8 @@ class AISecOpsPipeline:
         if prompt_firewall is not None:
             self._prompt_firewall = prompt_firewall
         else:
-            from config.settings import settings
-            from security.base_detector import DetectorConfig
-            from security.instruction_hierarchy import InstructionHierarchyProtector
-            from security.detectors import (
-                ContextInjectionDetector,
-                DelimiterEscapeDetector,
-                EncodingDetector,
-                JailbreakDetector,
-                PromptInjectionDetector,
-                SecretExtractionDetector,
-                SemanticInjectionDetector,
-                ToolAbuseDetector,
-                UnicodeDetector,
-            )
-            default_detectors = [
-                PromptInjectionDetector(),
-                JailbreakDetector(),
-                UnicodeDetector(),
-                EncodingDetector(),
-                SecretExtractionDetector(),
-                DelimiterEscapeDetector(),
-                ToolAbuseDetector(),
-                InstructionHierarchyProtector(),
-            ]
-            if getattr(settings, "ENABLE_CONTEXT_DETECTION", True):
-                default_detectors.append(
-                    ContextInjectionDetector(
-                        config=DetectorConfig(
-                            enabled=True,
-                            timeout_ms=getattr(settings, "DETECTOR_TIMEOUT_MS", 1000),
-                            rule_file=getattr(settings, "CONTEXT_RULES_PATH", "security/rules/context_rules.yaml"),
-                        )
-                    )
-                )
-            if getattr(settings, "ENABLE_SEMANTIC_DETECTION", False):
-                from security.semantic import (
-                    CalibrationThresholds,
-                    ReferencePrototypeStore,
-                    SemanticConfig,
-                    SentenceTransformerEmbedder,
-                )
-
-                sem_cfg = SemanticConfig(
-                    model_path=getattr(settings, "SEMANTIC_MODEL_PATH", "sentence-transformers/all-MiniLM-L6-v2"),
-                    model_revision=getattr(settings, "SEMANTIC_MODEL_REVISION", None),
-                    max_input_length=getattr(settings, "SEMANTIC_MAX_INPUT_LENGTH", 1024),
-                    batch_size=getattr(settings, "SEMANTIC_BATCH_SIZE", 16),
-                    timeout_ms=getattr(settings, "SEMANTIC_TIMEOUT_MS", 1000),
-                    attack_threshold=getattr(settings, "SEMANTIC_ATTACK_THRESHOLD", 0.72),
-                    benign_threshold=getattr(settings, "SEMANTIC_BENIGN_THRESHOLD", 0.70),
-                    margin_threshold=getattr(settings, "SEMANTIC_MARGIN_THRESHOLD", 0.05),
-                    local_files_only=getattr(settings, "SEMANTIC_LOCAL_FILES_ONLY", True),
-                    max_targets=getattr(settings, "SEMANTIC_MAX_TARGETS", 32),
-                    max_history_turns=getattr(settings, "SEMANTIC_MAX_HISTORY_TURNS", 12),
-                    max_turn_length=getattr(settings, "SEMANTIC_MAX_TURN_LENGTH", 512),
-                    max_history_chars=getattr(settings, "SEMANTIC_MAX_HISTORY_CHARS", 4096),
-                )
-                embedder = SentenceTransformerEmbedder(config=sem_cfg)
-                ref_store = ReferencePrototypeStore.from_default_files(embedder)
-                default_detectors.append(
-                    SemanticInjectionDetector(
-                        config=DetectorConfig(
-                            enabled=True,
-                            timeout_ms=sem_cfg.timeout_ms,
-                        ),
-                        embedder=embedder,
-                        reference_store=ref_store,
-                        thresholds=CalibrationThresholds(
-                            attack_threshold=sem_cfg.attack_threshold,
-                            benign_threshold=sem_cfg.benign_threshold,
-                            margin_threshold=sem_cfg.margin_threshold,
-                        ),
-                        semantic_config=sem_cfg,
-                    )
-                )
             self._prompt_firewall = PromptFirewall(
-                detectors=default_detectors,
+                detectors=build_default_detectors(),
                 audit_logger=self._audit_logger,
                 normalizer=TextNormalizer(),
                 fail_secure=self._config.fail_secure_default,
@@ -633,6 +647,7 @@ class AISecOpsPipeline:
             firewall_resp = self._prompt_firewall.inspect_prompt(
                 prompt=context.request.user_prompt,
                 context={"request_id": context.request_id},
+                security_context=sec_ctx,
             )
             context.firewall_response = firewall_resp
             context.record_stage_timing(stage, (time.perf_counter() - t0) * 1000.0)
@@ -915,7 +930,12 @@ class AISecOpsPipeline:
                 or context.metadata.get("draft_messages")
             )
             prompt_to_send = context.hardened_prompt or context.draft_prompt or context.request.user_prompt
-            if msgs_to_send and hasattr(self._llm_provider, "generate_messages"):
+            provider_cls_has_msgs = hasattr(type(self._llm_provider), "generate_messages")
+            provider_explicit_msgs = (
+                "generate_messages" in getattr(self._llm_provider, "__dict__", {})
+                or "generate_messages" in getattr(self._llm_provider, "_mock_children", {})
+            )
+            if msgs_to_send and (provider_cls_has_msgs or provider_explicit_msgs):
                 raw_output = self._llm_provider.generate_messages(msgs_to_send)
             else:
                 raw_output = self._llm_provider.generate_response(prompt_to_send)

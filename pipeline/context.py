@@ -25,6 +25,7 @@ class PipelineContext:
     
     # Stage Outputs
     draft_prompt: str = ""
+    draft_messages: Optional[List[Dict[str, Any]]] = None
     validation_response: Any = None
     firewall_response: Any = None
     risk_assessment: Any = None
@@ -32,6 +33,7 @@ class PipelineContext:
     policy_decision: Any = None
     hardening_result: Any = None
     hardened_prompt: str = ""
+    hardened_messages: Optional[List[Dict[str, Any]]] = None
     raw_llm_output: str = ""
     output_guard_result: Any = None
     final_output_text: str = ""

@@ -38,30 +38,13 @@ class DashboardService:
         if self._pipeline is None:
             from database import DatabaseAuditLogger
             from pipeline.builder import AISecOpsPipelineBuilder
-            from security.detectors import (
-                DelimiterEscapeDetector,
-                EncodingDetector,
-                JailbreakDetector,
-                PromptInjectionDetector,
-                SecretExtractionDetector,
-                ToolAbuseDetector,
-                UnicodeDetector,
-            )
+            from pipeline.pipeline import build_default_detectors
             from security.normalizer import TextNormalizer
             from security.prompt_firewall import PromptFirewall
 
-            from security.base_detector import BaseDetector
             audit_logger = DatabaseAuditLogger(repository=self.repo)
             normalizer = TextNormalizer()
-            detectors: list[BaseDetector] = [
-                PromptInjectionDetector(),
-                JailbreakDetector(),
-                UnicodeDetector(),
-                EncodingDetector(),
-                SecretExtractionDetector(),
-                DelimiterEscapeDetector(),
-                ToolAbuseDetector(),
-            ]
+            detectors = build_default_detectors()
             firewall = PromptFirewall(
                 detectors=detectors,
                 audit_logger=audit_logger,

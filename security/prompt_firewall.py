@@ -280,7 +280,7 @@ class PromptFirewall:
         for detector in self._detectors:
             detector_start = time.perf_counter()
             try:
-                result = detector.detect(normalized_prompt, context)
+                result = detector.detect(normalized_prompt, detector_context)
                 results.append(result)
             except DetectorExecutionError as dee:
                 if self._fail_secure:

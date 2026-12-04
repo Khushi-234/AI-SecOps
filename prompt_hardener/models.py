@@ -7,7 +7,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any, Mapping
+from typing import Any, Mapping, Optional
 
 from prompt_hardener.enums import HardeningAction
 
@@ -25,6 +25,7 @@ class HardeningResult:
         added_constraints: Tuple of security constraints injected into the prompt.
         modified: True if prompt content or constraints were changed, False otherwise.
         metadata: Execution metadata, metrics, and timestamps.
+        hardened_messages: Optional role-separated structured messages preserved during hardening.
         timestamp: Timezone-aware UTC timestamp.
     """
 
@@ -35,6 +36,7 @@ class HardeningResult:
     added_constraints: tuple[str, ...] = field(default_factory=tuple)
     modified: bool = False
     metadata: Mapping[str, Any] = field(default_factory=dict)
+    hardened_messages: Optional[list[dict[str, Any]]] = None
     timestamp: datetime = field(
         default_factory=lambda: datetime.now(timezone.utc)
     )
@@ -60,7 +62,7 @@ class HardeningResult:
 
     def to_dict(self) -> dict[str, Any]:
         """Serializes HardeningResult to dictionary payload."""
-        return {
+        payload = {
             "original_prompt": self.original_prompt,
             "hardened_prompt": self.hardened_prompt,
             "action_taken": self.action_taken,
@@ -70,6 +72,9 @@ class HardeningResult:
             "metadata": dict(self.metadata),
             "timestamp": self.timestamp.isoformat(),
         }
+        if self.hardened_messages is not None:
+            payload["hardened_messages"] = [dict(m) for m in self.hardened_messages]
+        return payload
 
 
 __all__ = ["HardeningResult"]

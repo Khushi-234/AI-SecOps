@@ -4,7 +4,7 @@ AISecOpsPipelineBuilder for fluent dependency injection and custom pipeline asse
 
 from __future__ import annotations
 
-from typing import Optional
+from typing import Any, Optional
 
 from input_validator.input_validator import InputValidator
 from llm.base_provider import BaseLLMProvider
@@ -37,6 +37,7 @@ class AISecOpsPipelineBuilder:
         self._output_guard: Optional[OutputGuardFacade] = None
         self._logger: Optional[PipelineLogger] = None
         self._audit_logger: Optional[AuditLogger] = None
+        self._trusted_history_provider: Optional[Any] = None
 
     def with_config(self, config: PipelineConfig) -> AISecOpsPipelineBuilder:
         """Sets custom PipelineConfig."""
@@ -105,6 +106,13 @@ class AISecOpsPipelineBuilder:
         self._audit_logger = audit_logger
         return self
 
+    def with_trusted_history_provider(
+        self, trusted_history_provider: Any
+    ) -> AISecOpsPipelineBuilder:
+        """Injects optional server-side TrustedHistoryProvider instance."""
+        self._trusted_history_provider = trusted_history_provider
+        return self
+
     def build(self) -> AISecOpsPipeline:
         """Constructs and returns configured AISecOpsPipeline instance."""
         return AISecOpsPipeline(
@@ -119,4 +127,5 @@ class AISecOpsPipelineBuilder:
             output_guard=self._output_guard,
             logger=self._logger,
             audit_logger=self._audit_logger,
+            trusted_history_provider=self._trusted_history_provider,
         )
