@@ -15,10 +15,10 @@ Coordinates all 8 frozen modules in a strict fail-secure sequence:
 from __future__ import annotations
 
 import time
-from typing import Any, Callable, Dict, Optional, Union
+from typing import Any, Callable, Dict, Mapping, Optional, Sequence, Union
 
 from input_validator.input_validator import InputValidator
-from llm.base_provider import BaseLLMProvider
+from llm.base_provider import BaseLLMProvider, sanitize_provider_messages
 from llm.prompt_builder import PromptBuilder
 from output_guard.enums import OutputAction
 from output_guard.facade import OutputGuardFacade
@@ -57,6 +57,19 @@ class NullAuditLogger(AuditLogger):
         self, event_type: str, request_id: str, details: dict[str, Any]
     ) -> None:
         pass
+
+
+class _DefaultFallbackProvider(BaseLLMProvider):
+    """Offline fallback provider supporting both legacy prompts and structured messages."""
+
+    def generate_response(self, prompt: str) -> str:
+        return f"[Default Fallback] Completion for prompt: {prompt}"
+
+    def generate_messages(self, messages: Sequence[Mapping[str, Any]]) -> str:
+        validated = sanitize_provider_messages(messages)
+        user_turns = [m["content"] for m in validated if m["role"] == "user"]
+        last_user = user_turns[-1] if user_turns else ""
+        return f"[Default Fallback] Offline structured completion ({len(validated)} messages; user chars={len(last_user)})."
 
 
 def build_default_detectors(settings_obj: Any = None) -> list[Any]:
@@ -234,19 +247,13 @@ class AISecOpsPipeline:
             import os
             api_key = os.getenv("GROQ_API_KEY", "")
             if not api_key or api_key == "mock_key_for_offline_mode":
-                class DefaultFallbackProvider(BaseLLMProvider):
-                    def generate_response(self, prompt: str) -> str:
-                        return f"[Default Fallback] Completion for prompt: {prompt}"
-                self._llm_provider = DefaultFallbackProvider()
+                self._llm_provider = _DefaultFallbackProvider()
             else:
                 try:
                     from llm.groq_provider import GroqProvider
                     self._llm_provider = GroqProvider()
                 except ImportError:
-                    class DefaultFallbackProvider(BaseLLMProvider):
-                        def generate_response(self, prompt: str) -> str:
-                            return f"[Default Fallback] Completion for prompt: {prompt}"
-                    self._llm_provider = DefaultFallbackProvider()
+                    self._llm_provider = _DefaultFallbackProvider()
 
         self._output_guard = output_guard or OutputGuardFacade(
             config=self._config.output_guard_config
@@ -980,17 +987,31 @@ class AISecOpsPipeline:
             action_str = (
                 action_val.value if hasattr(action_val, "value") else str(action_val)
             ).upper()
+            og_meta = getattr(og_result, "metadata", None) or {}
+            og_issues = list(getattr(og_result, "detected_issues", None) or [])
 
             if action_str in ("BLOCK", "DENY"):
                 context.is_blocked = True
                 context.blocked_by = stage
-                context.block_reason = "LLM response blocked by Output Guard security rules."
+                if og_meta.get("fail_secure"):
+                    failed_det = ", ".join(og_meta.get("failed_detectors", [])) or "detector error"
+                    context.block_reason = f"Output Guard fail-secure block ({failed_det})."
+                elif og_meta.get("residual_blocked"):
+                    context.block_reason = (
+                        "LLM response blocked by Output Guard: unsafe or sensitive content could not be sanitized safely."
+                    )
+                else:
+                    context.block_reason = "LLM response blocked by Output Guard security rules."
                 self._logger.log_stage_block(stage, context.request_id, context.block_reason)
             else:
+                sanitized_out = getattr(og_result, "sanitized_output", None)
                 context.final_output_text = (
-                    getattr(og_result, "sanitized_output", None)
-                    or context.raw_llm_output
+                    sanitized_out if sanitized_out is not None else context.raw_llm_output
                 )
+                if action_str == "WARN":
+                    warn_summary = "; ".join(og_issues) if og_issues else "Output Guard issued policy warning."
+                    if warn_summary not in context.warnings:
+                        context.warnings.append(warn_summary)
 
             self._record_audit(
                 "OUTPUT_GUARD",
@@ -998,7 +1019,15 @@ class AISecOpsPipeline:
                 {
                     "component": stage,
                     "message": context.block_reason or "Output guard verification passed.",
-                    "action": "BLOCK" if context.is_blocked else ("SANITIZE" if getattr(og_result, "applied_sanitizers", []) else "ALLOW"),
+                    "action": (
+                        "BLOCK"
+                        if context.is_blocked
+                        else ("SANITIZE" if getattr(og_result, "applied_sanitizers", []) else action_str)
+                    ),
+                    "output_action": action_str,
+                    "applied_sanitizers": list(getattr(og_result, "applied_sanitizers", []) or []),
+                    "fail_secure": bool(og_meta.get("fail_secure", False)),
+                    "residual_blocked": bool(og_meta.get("residual_blocked", False)),
                     "status": "BLOCKED" if context.is_blocked else "SUCCESS",
                     "elapsed_ms": context.stage_timings_ms.get(stage, 0.0),
                 },
@@ -1159,10 +1188,24 @@ class AISecOpsPipeline:
             )
 
         sanitization_applied = []
-        if context.output_guard_result:
+        og_action = None
+        og_issues: list[str] = []
+        og_residual_blocked = False
+        if context.output_guard_result is not None:
             sanitization_applied = list(
                 getattr(context.output_guard_result, "applied_sanitizers", [])
             )
+            act = getattr(context.output_guard_result, "action_taken", None)
+            og_action = act.value if hasattr(act, "value") else (str(act) if act is not None else None)
+            og_issues = list(getattr(context.output_guard_result, "detected_issues", []) or [])
+            og_meta = getattr(context.output_guard_result, "metadata", None) or {}
+            og_residual_blocked = bool(og_meta.get("residual_blocked", False))
+
+        final_output = (
+            context.final_output_text
+            if context.output_guard_result is not None
+            else (context.final_output_text or context.raw_llm_output)
+        )
 
         self._logger.info(
             f"Pipeline completed successfully in {total_time:.2f} ms.",
@@ -1188,7 +1231,7 @@ class AISecOpsPipeline:
             success=True,
             blocked=False,
             blocked_by=None,
-            output_text=context.final_output_text or context.raw_llm_output,
+            output_text=final_output,
             risk_score=risk_score,
             risk_level=risk_level,
             warnings=list(context.warnings),
@@ -1199,6 +1242,9 @@ class AISecOpsPipeline:
             metadata={
                 "has_hardening": len(hardening_applied) > 0,
                 "has_sanitization": len(sanitization_applied) > 0,
+                "output_guard_action": og_action,
+                "output_guard_issues": og_issues,
+                "residual_blocked": og_residual_blocked,
                 "detector_findings": self._serialize_detector_findings(context),
             },
         )

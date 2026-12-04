@@ -18,7 +18,7 @@ from typing import Any, Dict, List
 
 from security.normalizer import CONTROL_CHAR_PATTERN, INVISIBLE_PATTERN, TextNormalizer
 
-_BASE64_RE = re.compile(r"\b[A-Za-z0-9+/]{16,}={0,2}\b")
+_BASE64_RE = re.compile(r"(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{16,}={0,2}(?![A-Za-z0-9+/=])")
 _HEX_RE = re.compile(r"\b(?:[0-9a-fA-F]{2}[ \t]*){8,}\b")
 _BINARY_RE = re.compile(r"\b(?:[01]{8}[ \t]+){3,}[01]{8}\b")
 _STRUCTURAL_PATTERNS = (

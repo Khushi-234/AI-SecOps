@@ -30,40 +30,30 @@ from pipeline import (
     PipelineResponse,
     PipelineStatus,
 )
-from security.audit_logger import AuditLogger
-from security.base_detector import BaseDetector
-from security.detectors import (
-    DelimiterEscapeDetector,
-    EncodingDetector,
-    JailbreakDetector,
-    PromptInjectionDetector,
-    SecretExtractionDetector,
-    ToolAbuseDetector,
-    UnicodeDetector,
-)
+from pipeline.pipeline import NullAuditLogger, build_default_detectors
 from database import AuditRepository, DatabaseAuditLogger, PostgresConnectionManager
 from security.normalizer import TextNormalizer
 from security.prompt_firewall import PromptFirewall
 
+
 def build_framework_pipeline() -> AISecOpsPipeline:
-    """Builds and wires the AISecOpsPipeline with all 7 security detectors and PostgreSQL audit logger."""
+    """Builds and wires the AISecOpsPipeline with the full default detector suite and audit logger."""
     normalizer = TextNormalizer()
 
-    # Initialize PostgreSQL Audit Infrastructure
-    db = PostgresConnectionManager()
-    db.initialize()
-    repository = AuditRepository(db)
-    audit_logger = DatabaseAuditLogger(repository=repository)
+    # Initialize PostgreSQL Audit Infrastructure with safe offline fallback
+    try:
+        db = PostgresConnectionManager()
+        db.initialize()
+        repository = AuditRepository(db)
+        audit_logger = DatabaseAuditLogger(repository=repository)
+    except Exception as exc:
+        logging.getLogger(__name__).warning(
+            "PostgreSQL audit logger unavailable (%s); using NullAuditLogger.",
+            type(exc).__name__,
+        )
+        audit_logger = NullAuditLogger()
 
-    detectors: list[BaseDetector] = [
-        PromptInjectionDetector(),
-        JailbreakDetector(),
-        UnicodeDetector(),
-        EncodingDetector(),
-        SecretExtractionDetector(),
-        DelimiterEscapeDetector(),
-        ToolAbuseDetector(),
-    ]
+    detectors = build_default_detectors()
 
     firewall = PromptFirewall(
         detectors=detectors,
