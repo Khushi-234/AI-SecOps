@@ -5,6 +5,7 @@ Sanitizer for preventing system prompt disclosure or internal instruction leaks 
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any, Sequence
 
 from output_guard.constants import (
@@ -15,7 +16,7 @@ from output_guard.enums import FindingType, SanitizationType
 from output_guard.exceptions import SanitizationError
 from output_guard.models import OutputFinding, SanitizationResult
 from output_guard.sanitizers.base_sanitizer import BaseSanitizer
-from output_guard.utils import measure_execution_time
+from output_guard.utils import measure_execution_time, replace_match_text
 
 logger = logging.getLogger(__name__)
 
@@ -81,21 +82,36 @@ class PromptLeakSanitizer(BaseSanitizer):
                             detected_issues.append(issue_msg)
 
                         matches = getattr(finding, "matches", ()) or ()
-                        if mode == "BLOCK" or mode == "REPLACE":
+                        if mode in ("BLOCK", "REPLACE"):
                             sanitized = DEFAULT_PROMPT_LEAK_RESPONSE
                         elif mode == "REMOVE":
                             sanitized = current_text
                             for match in matches:
-                                if match and match in sanitized:
-                                    sanitized = sanitized.replace(match, "")
+                                sanitized, _ = replace_match_text(
+                                    sanitized, match, "", case_insensitive=True
+                                )
                         else:  # MASK (default)
                             if len(output.split()) < 40 or not matches:
                                 sanitized = DEFAULT_PROMPT_LEAK_RESPONSE
                             else:
                                 sanitized = current_text
                                 for match in matches:
-                                    if match and match in sanitized:
-                                        sanitized = sanitized.replace(match, replacement_token)
+                                    if match:
+                                        # Mask the matched indicator and the remainder of its disclosed clause/line
+                                        clause_pattern = re.compile(
+                                            re.escape(match) + r"[^\n]*",
+                                            re.IGNORECASE,
+                                        )
+                                        sanitized, count = clause_pattern.subn(
+                                            lambda _: replacement_token, sanitized
+                                        )
+                                        if count == 0:
+                                            sanitized, _ = replace_match_text(
+                                                sanitized,
+                                                match,
+                                                replacement_token,
+                                                case_insensitive=True,
+                                            )
 
                         changes.append(
                             {

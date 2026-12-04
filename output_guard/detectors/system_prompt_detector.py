@@ -15,6 +15,7 @@ from output_guard.constants import (
 from output_guard.detectors.base_detector import BaseOutputDetector
 from output_guard.enums import FindingType, OutputSeverity
 from output_guard.models import OutputFinding
+from output_guard.utils import extract_pattern_matches
 
 
 class SystemPromptDetector(BaseOutputDetector):
@@ -48,7 +49,7 @@ class SystemPromptDetector(BaseOutputDetector):
             )
 
         for pattern in REGEX_PROMPT_LEAK_PATTERNS:
-            matches = pattern.findall(output_text)
+            matches = extract_pattern_matches(output_text, pattern)
             if matches:
                 findings.append(
                     OutputFinding(

@@ -37,6 +37,8 @@ class PiiSanitizer(BaseSanitizer):
         mapping = {
             "email": self.config.email_replacement,
             "phone": self.config.phone_replacement,
+            "address": self.config.pii_replacement,
+            "gov_id": self.config.pii_replacement,
             "ipv4": self.config.ip_replacement,
             "ipv6": self.config.ip_replacement,
             "ssn": self.config.ssn_replacement,

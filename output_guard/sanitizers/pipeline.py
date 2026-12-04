@@ -125,14 +125,14 @@ class SanitizationPipeline:
 
                 except Exception as exc:
                     logger.error(
-                        "Sanitizer '%s' encountered error: %s",
+                        "Sanitizer '%s' encountered error (%s)",
                         sanitizer.sanitizer_name,
-                        exc,
+                        type(exc).__name__,
                     )
                     audit_logger.error(
-                        "[OutputGuard Audit] Sanitizer Error: %s | Error: %s",
+                        "[OutputGuard Audit] Sanitizer Error: %s | ExceptionType: %s",
                         sanitizer.sanitizer_name,
-                        exc,
+                        type(exc).__name__,
                     )
 
                     if self.config.raise_on_error:

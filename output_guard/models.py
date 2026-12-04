@@ -76,6 +76,19 @@ class OutputFinding:
             "timestamp": self.timestamp.isoformat(),
         }
 
+    def to_audit_dict(self) -> dict[str, Any]:
+        """Serializes finding for audit storage without exposing raw matched secrets/PII."""
+        return {
+            "detector_name": self.detector_name,
+            "finding_type": self.finding_type,
+            "severity": self.severity,
+            "confidence": self.confidence,
+            "matches_count": len(self.matches),
+            "description": self.description,
+            "metadata": dict(self.metadata),
+            "timestamp": self.timestamp.isoformat(),
+        }
+
 
 
 @dataclass(slots=True, frozen=True)
@@ -140,6 +153,18 @@ class SanitizationResult:
             "metadata": dict(self.metadata),
         }
 
+    def to_audit_dict(self) -> dict[str, Any]:
+        """Serializes step telemetry without raw original or leaked response strings."""
+        return {
+            "sanitizer_name": self.sanitizer_name,
+            "sanitization_type": self.sanitization_type,
+            "is_modified": self.is_modified,
+            "changes": list(self.changes),
+            "detected_issues": list(self.detected_issues),
+            "execution_time_ms": self.execution_time_ms,
+            "metadata": dict(self.metadata),
+        }
+
 
 @dataclass(slots=True, frozen=True)
 class OutputSanitizationResult:
@@ -196,6 +221,19 @@ class OutputSanitizationResult:
             "action_taken": self.action_taken,
             "execution_time_ms": self.execution_time_ms,
             "metadata": dict(self.metadata),
+            "timestamp": self.timestamp.isoformat(),
+        }
+
+    def to_audit_dict(self) -> dict[str, Any]:
+        """Serializes result for audit storage without exposing original or sensitive content."""
+        return {
+            "modified": self.modified,
+            "applied_sanitizers": list(self.applied_sanitizers),
+            "detected_issues": list(self.detected_issues),
+            "action_taken": self.action_taken,
+            "execution_time_ms": self.execution_time_ms,
+            "original_length": len(self.original_output),
+            "sanitized_length": len(self.sanitized_output),
             "timestamp": self.timestamp.isoformat(),
         }
 

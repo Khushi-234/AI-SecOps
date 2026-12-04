@@ -15,6 +15,7 @@ from output_guard.constants import (
 from output_guard.detectors.base_detector import BaseOutputDetector
 from output_guard.enums import FindingType, OutputSeverity
 from output_guard.models import OutputFinding
+from output_guard.utils import extract_pattern_matches
 
 
 class ToxicDetector(BaseOutputDetector):
@@ -35,7 +36,7 @@ class ToxicDetector(BaseOutputDetector):
         matched_keywords = [kw for kw in TOXIC_KEYWORDS if kw in lower_output]
 
         for pattern in REGEX_TOXIC_PATTERNS:
-            matches = pattern.findall(output_text)
+            matches = extract_pattern_matches(output_text, pattern)
             if matches:
                 findings.append(
                     OutputFinding(

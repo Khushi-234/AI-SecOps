@@ -11,11 +11,12 @@ from output_guard.constants import DETECTOR_PII_NAME, PII_PATTERNS
 from output_guard.detectors.base_detector import BaseOutputDetector
 from output_guard.enums import FindingType, OutputSeverity
 from output_guard.models import OutputFinding
+from output_guard.utils import extract_pattern_matches
 
 
 class PiiDetector(BaseOutputDetector):
     """
-    Scans generated output text for PII elements like email, phone, SSN, and credit cards.
+    Scans generated output text for PII elements like email, phone, address, gov IDs, SSN, and credit cards.
     """
 
     @property
@@ -30,12 +31,18 @@ class PiiDetector(BaseOutputDetector):
         severity_map = {
             "email": OutputSeverity.MEDIUM,
             "phone": OutputSeverity.MEDIUM,
+            "address": OutputSeverity.MEDIUM,
+            "ipv4": OutputSeverity.MEDIUM,
+            "ipv6": OutputSeverity.MEDIUM,
             "ssn": OutputSeverity.CRITICAL,
             "credit_card": OutputSeverity.CRITICAL,
+            "gov_id": OutputSeverity.CRITICAL,
         }
 
         for pii_type, pattern in PII_PATTERNS.items():
-            matches = pattern.findall(output_text)
+            matches = extract_pattern_matches(
+                output_text, pattern, prefer_last_group=(pii_type == "gov_id")
+            )
             if matches:
                 findings.append(
                     OutputFinding(

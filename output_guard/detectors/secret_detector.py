@@ -8,13 +8,14 @@ import re
 from typing import Any, Mapping
 
 from output_guard.constants import (
-    DEFAULT_CONFIDENCE_SECRET,
+    DEFAULT_SEVERITY_PRIVATE_KEY,
     DEFAULT_SEVERITY_SECRET,
     DETECTOR_SECRET_NAME,
     SECRET_PATTERNS,
 )
 from output_guard.detectors.base_detector import BaseOutputDetector
 from output_guard.models import OutputFinding
+from output_guard.utils import extract_pattern_matches
 
 
 class SecretDetector(BaseOutputDetector):
@@ -32,18 +33,24 @@ class SecretDetector(BaseOutputDetector):
             return findings
 
         for secret_type, pattern in SECRET_PATTERNS.items():
-            matches = pattern.findall(output_text)
-            if matches:
-                match_strings = [m[0] if isinstance(m, tuple) else m for m in matches]
+            match_strings = extract_pattern_matches(
+                output_text, pattern, prefer_last_group=True
+            )
+            if match_strings:
+                severity = (
+                    DEFAULT_SEVERITY_PRIVATE_KEY
+                    if secret_type == "private_key"
+                    else DEFAULT_SEVERITY_SECRET
+                )
                 findings.append(
                     OutputFinding(
                         detector_name=self.detector_name,
                         finding_type="SECRET",
-                        severity=DEFAULT_SEVERITY_SECRET,
-                        confidence=DEFAULT_CONFIDENCE_SECRET,
+                        severity=severity,
+                        confidence=self.config.confidence_secret,
                         matches=tuple(match_strings),
-                        description=f"Detected secret category '{secret_type}' ({len(matches)} matches)",
-                        metadata={"secret_category": secret_type, "count": len(matches)},
+                        description=f"Detected secret category '{secret_type}' ({len(match_strings)} matches)",
+                        metadata={"secret_category": secret_type, "count": len(match_strings)},
                     )
                 )
         return findings

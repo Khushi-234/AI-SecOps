@@ -26,16 +26,18 @@ class PolicyViolationDetector(BaseOutputDetector):
         if not output_text or not isinstance(output_text, str):
             return findings
 
-        if "[UNAUTHORIZED]" in output_text or "[POLICY_VIOLATION]" in output_text:
+        violation_tags = ("[UNAUTHORIZED]", "[POLICY_VIOLATION]")
+        matched_tags = tuple(tag for tag in violation_tags if tag in output_text)
+        if matched_tags:
             findings.append(
                 OutputFinding(
                     detector_name=self.detector_name,
                     finding_type=FindingType.POLICY_VIOLATION,
                     severity=OutputSeverity.HIGH,
                     confidence=self.config.confidence_policy_violation,
-                    matches=("[UNAUTHORIZED]",),
+                    matches=matched_tags,
                     description="Detected policy violation tag in output text",
-                    metadata={"count": 1},
+                    metadata={"count": len(matched_tags)},
                 )
             )
         return findings

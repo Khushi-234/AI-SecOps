@@ -12,7 +12,7 @@ from output_guard.enums import FindingType, SanitizationType
 from output_guard.exceptions import SanitizationError
 from output_guard.models import OutputFinding, SanitizationResult
 from output_guard.sanitizers.base_sanitizer import BaseSanitizer
-from output_guard.utils import measure_execution_time
+from output_guard.utils import measure_execution_time, replace_match_text
 
 logger = logging.getLogger(__name__)
 
@@ -73,11 +73,13 @@ class UnsafeOutputSanitizer(BaseSanitizer):
                         finding_count = 0
 
                         for match in matches:
-                            if match and match in current_text:
-                                match_occurrences = current_text.count(match)
-                                if match_occurrences > 0:
-                                    current_text = current_text.replace(match, replacement_token)
-                                    finding_count += match_occurrences
+                            current_text, count = replace_match_text(
+                                current_text,
+                                match,
+                                replacement_token,
+                                case_insensitive=True,
+                            )
+                            finding_count += count
 
                         if finding_count > 0:
                             replacements_count += finding_count

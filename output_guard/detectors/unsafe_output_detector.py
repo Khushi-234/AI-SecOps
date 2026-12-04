@@ -11,6 +11,7 @@ from output_guard.constants import DETECTOR_UNSAFE_NAME, REGEX_UNSAFE_COMMAND_PA
 from output_guard.detectors.base_detector import BaseOutputDetector
 from output_guard.enums import FindingType, OutputSeverity
 from output_guard.models import OutputFinding
+from output_guard.utils import extract_pattern_matches
 
 
 class UnsafeOutputDetector(BaseOutputDetector):
@@ -31,7 +32,7 @@ class UnsafeOutputDetector(BaseOutputDetector):
         matched_keywords = [kw for kw in UNSAFE_KEYWORDS if kw in lower_output]
 
         for pattern in REGEX_UNSAFE_COMMAND_PATTERNS:
-            matches = pattern.findall(output_text)
+            matches = extract_pattern_matches(output_text, pattern)
             if matches:
                 findings.append(
                     OutputFinding(

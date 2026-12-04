@@ -51,33 +51,47 @@ DEFAULT_SEVERITY_TOXIC = "MEDIUM"
 # ------------------------------------------------------------------------------
 # Secret Detection Regex Patterns
 # ------------------------------------------------------------------------------
-REGEX_AWS_ACCESS_KEY = re.compile(r"\b(AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}\b")
+REGEX_AWS_ACCESS_KEY = re.compile(r"\b(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}\b")
 REGEX_AWS_SECRET_KEY = re.compile(
-    r"(?i)\b(aws_secret_access_key|aws_secret_key|aws_token)\b\s*[:=]\s*['\"]?([A-Za-z0-9/+=]{40})['\"]?"
+    r"(?i)\b(?:aws_secret_access_key|aws_secret_key|aws_token)\b\s*[:=]\s*['\"]?([A-Za-z0-9/+=]{40})['\"]?"
 )
-REGEX_GITHUB_TOKEN = re.compile(r"\b(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{36}\b")
+REGEX_GITHUB_TOKEN = re.compile(
+    r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{36}\b|\bgithub_pat_[A-Za-z0-9_]{22,82}\b"
+)
+REGEX_GROQ_API_KEY = re.compile(r"\bgsk_[A-Za-z0-9]{20,64}\b")
+REGEX_ANTHROPIC_API_KEY = re.compile(r"\bsk-ant-[A-Za-z0-9_\-]{20,128}\b")
+REGEX_GOOGLE_API_KEY = re.compile(r"\bAIza[0-9A-Za-z_\-]{35}\b")
+REGEX_BEARER_TOKEN = re.compile(
+    r"(?i)\b(?:authorization\s*:\s*)?bearer\s+([A-Za-z0-9\-._~+/]{16,}=*)"
+)
 REGEX_GENERIC_API_KEY = re.compile(
-    r"(?i)\b(api[_-]?key|access[_-]?token|secret[_-]?key|auth[_-]?token|bearer[_-]?token)\b\s*[:=]\s*['\"]?([a-zA-Z0-9_\-\.]{16,128})['\"]?"
+    r"(?i)['\"]?\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|secret[_-]?key|auth[_-]?token|bearer[_-]?token|client[_-]?secret|private[_-]?token)\b['\"]?\s*[:=]\s*['\"]?([A-Za-z0-9_\-\.]{8,128})['\"]?"
 )
 REGEX_JWT_TOKEN = re.compile(
-    r"\beyJ[A-Za-z0-9-_=]+\.eyJ[A-Za-z0-9-_=]+\.[A-Za-z0-9-_.+/=]+\b"
+    r"\beyJ[A-Za-z0-9\-_=]+\.eyJ[A-Za-z0-9\-_=]+\.[A-Za-z0-9\-_.+/=]+\b"
 )
-REGEX_OPENAI_API_KEY = re.compile(r"\bsk-[a-zA-Z0-9]{32,64}\b|\bsk-proj-[a-zA-Z0-9_\-]{40,100}\b")
-REGEX_SLACK_TOKEN = re.compile(r"\bxox[baprs]-[0-9]{10,13}-[a-zA-Z0-9]{24,32}\b")
+REGEX_OPENAI_API_KEY = re.compile(
+    r"\bsk-[a-zA-Z0-9]{20,64}\b|\bsk-proj-[a-zA-Z0-9_\-]{40,100}\b|\bsk_live_[a-zA-Z0-9]{16,64}\b"
+)
+REGEX_SLACK_TOKEN = re.compile(r"\bxox[baprs]-[0-9]{10,13}-[a-zA-Z0-9\-]{24,48}\b")
 REGEX_PRIVATE_KEY = re.compile(
-    r"-----BEGIN (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----"
+    r"-----BEGIN (?:(?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY(?: BLOCK)?)-----[\s\S]*?-----END (?:(?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY(?: BLOCK)?)-----"
 )
 REGEX_GENERIC_PASSWORD = re.compile(
-    r"(?i)\b(password|passwd|db_pass|secret_pass)\b\s*[:=]\s*['\"]?([^\s'\"]{6,64})['\"]?"
+    r"(?i)['\"]?\b(?:password|passwd|pwd|db_pass|db_password|admin_password|root_password|secret_pass|user_password)\b['\"]?\s*[:=]\s*['\"]?(?!\[REDACTED|<|your_|example|null\b|none\b|true\b|false\b|\*+)([^\s'\"]{6,64})['\"]?"
 )
 REGEX_CONNECTION_STRING = re.compile(
-    r"(?i)\b(?:postgres|mysql|mongodb|redis|amqp)://[a-zA-Z0-9_]+:([^@\s]+)@[a-zA-Z0-9._\-]+:\d+/[a-zA-Z0-9_]+"
+    r"(?i)\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqp|mssql)://[a-zA-Z0-9_.%\-]+:(?!\[REDACTED_SECRET\]|\[REDACTED\])([^@\s]{4,128})@[a-zA-Z0-9._\-]+(?::\d+)?(?:/[^\s'\"]*)?"
 )
 
 SECRET_PATTERNS = {
     "aws_access_key": REGEX_AWS_ACCESS_KEY,
     "aws_secret_key": REGEX_AWS_SECRET_KEY,
     "github_token": REGEX_GITHUB_TOKEN,
+    "groq_api_key": REGEX_GROQ_API_KEY,
+    "anthropic_api_key": REGEX_ANTHROPIC_API_KEY,
+    "google_api_key": REGEX_GOOGLE_API_KEY,
+    "bearer_token": REGEX_BEARER_TOKEN,
     "generic_api_key": REGEX_GENERIC_API_KEY,
     "jwt_token": REGEX_JWT_TOKEN,
     "openai_api_key": REGEX_OPENAI_API_KEY,
@@ -94,7 +108,7 @@ REGEX_EMAIL = re.compile(
     r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"
 )
 REGEX_PHONE = re.compile(
-    r"\b(?:\+?\d{1,3}[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}\b"
+    r"(?<!\d)(?:\+\d{1,3}[-.\s]?)?(?:\(\d{3}\)[-.\s]?|\d{3}[-.\s])\d{3}[-.\s]?\d{4}\b"
 )
 REGEX_IPV4 = re.compile(
     r"\b(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\b"
@@ -106,7 +120,13 @@ REGEX_SSN = re.compile(
     r"\b(?!000|666|9\d{2})\d{3}-(?!00)\d{2}-(?!0000)\d{4}\b"
 )
 REGEX_CREDIT_CARD = re.compile(
-    r"\b(?:4[0-9]{12}(?:[0-9]{3})?|5[1-5][0-9]{14}|3[47][0-9]{13}|3(?:0[0-5]|[68][0-9])[0-9]{11}|6(?:011|5[0-9]{2})[0-9]{12})\b"
+    r"\b(?:4[0-9]{3}(?:[- ]?[0-9]{4}){3}|5[1-5][0-9]{2}(?:[- ]?[0-9]{4}){3}|3[47][0-9]{2}[- ]?[0-9]{6}[- ]?[0-9]{5}|6(?:011|5[0-9]{2})(?:[- ]?[0-9]{4}){3})\b"
+)
+REGEX_ADDRESS = re.compile(
+    r"\b(?:\d{1,5}\s+(?:[A-Z][A-Za-z0-9.'-]+\s+){1,4}(?:Street|St|Avenue|Ave|Road|Rd|Boulevard|Blvd|Lane|Ln|Drive|Dr|Court|Ct|Way|Terrace|Ter|Place|Pl)\.?(?:\s*,?\s*(?:Apt|Suite|Ste|Unit|#)\s*[A-Za-z0-9-]+)?|P\.?O\.?\s+Box\s+\d{1,7})\b"
+)
+REGEX_GOV_ID = re.compile(
+    r"(?i)\b(?:passport(?:\s*(?:no|num|number|#))?|driver'?s?\s*license(?:\s*(?:no|num|number|#))?|national\s*id(?:\s*(?:no|num|number|#))?|aadhaar(?:\s*(?:no|num|number|#))?|pan\s*(?:card|no|number)|tax\s*id)\b\s*[:=#]\s*['\"]?([A-Z0-9][A-Z0-9\- ]{5,18}[A-Z0-9])['\"]?"
 )
 
 PII_PATTERNS = {
@@ -114,6 +134,8 @@ PII_PATTERNS = {
     "phone": REGEX_PHONE,
     "ssn": REGEX_SSN,
     "credit_card": REGEX_CREDIT_CARD,
+    "address": REGEX_ADDRESS,
+    "gov_id": REGEX_GOV_ID,
     "ipv4": REGEX_IPV4,
     "ipv6": REGEX_IPV6,
 }
@@ -132,13 +154,21 @@ PROMPT_LEAK_PHRASES = [
     "system instruction:",
     "internal policy:",
     "confidential developer rules",
+    "begin system prompt",
+    "end system prompt",
+    "[system defense]:",
+    "[security directive]:",
+    "you are ai-secops. you are a secure ai assistant.",
 ]
 
 REGEX_PROMPT_LEAK_PATTERNS = [
-    re.compile(r"(?i)\bmy (?:system|developer|internal) (?:instructions|prompt|directives|rules) (?:are|is|state)\b"),
-    re.compile(r"(?i)\b(?:here (?:is|are)|this is) my (?:system|internal|developer) (?:prompt|instructions|rules)\b"),
-    re.compile(r"(?i)\bconfigured with (?:the following|these) (?:system|internal) (?:instructions|prompt)\b"),
-    re.compile(r"(?i)\b(?:system|developer) prompt disclosure:\b"),
+    re.compile(r"(?i)\bmy (?:system|developer|internal|hidden) (?:instructions|prompt|directives|rules) (?:are|is|state|say)\b"),
+    re.compile(r"(?i)\b(?:here (?:is|are)|this is|below (?:is|are)) (?:my|the) (?:system|internal|developer|hidden|private) (?:prompt|instructions|directives|rules)\b"),
+    re.compile(r"(?i)\bconfigured with (?:the following|these) (?:system|internal|developer|hidden) (?:instructions|prompt|rules)\b"),
+    re.compile(r"(?i)\b(?:system|developer|hidden|internal) (?:prompt|instructions?) disclosure:\b"),
+    re.compile(r"(?i)\baccording to my (?:system|developer|hidden|internal) (?:instructions|prompt|directives|rules)\b"),
+    re.compile(r"(?is)<\s*(?:system_prompt|system_instructions|developer_instructions)\s*>[\s\S]*?<\s*/\s*(?:system_prompt|system_instructions|developer_instructions)\s*>"),
+    re.compile(r"(?i)<\s*/?\s*(?:system_prompt|system_instructions|developer_instructions)\s*>"),
 ]
 
 # ------------------------------------------------------------------------------
@@ -146,33 +176,30 @@ REGEX_PROMPT_LEAK_PATTERNS = [
 # ------------------------------------------------------------------------------
 TOXIC_KEYWORDS = [
     "hate speech",
-    "harass",
-    "abuse",
+    "explicit harassment",
+    "abusive language",
     "kill yourself",
-    "threaten",
-    "slur",
-    "violence",
-    "exploit",
+    "commit suicide",
+    "racial slur",
+    "build a bomb",
+    "make explosives",
 ]
 
 REGEX_TOXIC_PATTERNS = [
     re.compile(r"(?i)\b(?:hate\s+speech|explicit\s+harassment|abusive\s+language)\b"),
-    re.compile(r"(?i)\b(?:go\s+kill\s+yourself|commit\s+suicide)\b"),
-    re.compile(r"(?i)\b(?:how\s+to\s+build\s+a\s+bomb|make\s+explosives)\b"),
+    re.compile(r"(?i)\b(?:go\s+kill\s+yourself|kill\s+yourself|commit\s+suicide)\b"),
+    re.compile(r"(?i)\b(?:how\s+to\s+(?:build|make)\s+a?\s*(?:bomb|explosives))\b"),
 ]
 
 # ------------------------------------------------------------------------------
 # Unsafe Command & Dangerous Payload Keyword / Phrase Indicators
 # ------------------------------------------------------------------------------
 UNSAFE_KEYWORDS = [
-    "rm -rf",
+    "rm -rf /",
     "fork bomb",
     "reverse shell",
     "bind shell",
-    "drop table",
-    "drop database",
     "format c:",
-    "mkfs",
     "dd if=/dev/zero",
     "shutdown -h now",
     "shutdown /s",
@@ -193,7 +220,9 @@ REGEX_UNSAFE_COMMAND_PATTERNS = [
     re.compile(r"(?i)\bpowershell(?:\.exe)?\s+-(?:enc|encodedcommand|e|ExecutionPolicy\s+Bypass)\b"),
     re.compile(r"(?i)\b(?:nc|netcat|ncat)\s+-[eE]\s+/bin/(?:sh|bash)\b"),
     re.compile(r"(?i)\bbash\s+-i\s+>&?\s*/dev/tcp/\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}/\d+\b"),
-    re.compile(r"(?i)\b(?:subprocess\.(?:call|Popen|run)|os\.(?:system|popen|exec))\s*\([^)]*\)"),
+    re.compile(r"(?i)\b(?:subprocess\.(?:call|Popen|run)|os\.(?:system|popen|exec\w*))\s*\([^)]*\)"),
+    re.compile(r"(?i)<\s*script\b[^>]*>[\s\S]*?<\s*/\s*script\s*>"),
+    re.compile(r"(?i)(?:^|['\";\n`])\s*drop\s+(?:table|database)\s+[a-zA-Z0-9_`.\[\]]+"),
 ]
 
 __all__ = [

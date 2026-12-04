@@ -98,6 +98,48 @@ def mask_string(
     return text[:visible_prefix] + masked_part + (text[total_len - visible_suffix :] if visible_suffix > 0 else "")
 
 
+def extract_pattern_matches(
+    text: str, pattern: Pattern[str], prefer_last_group: bool = False
+) -> list[str]:
+    """
+    Extracts matched strings from a regex using finditer so tuple bugs from
+    findall() never occur. When prefer_last_group=True and capturing groups
+    are present, extracts the final non-empty capturing group (e.g. secret value).
+    """
+    if not text or not pattern:
+        return []
+    results: list[str] = []
+    for match in pattern.finditer(text):
+        if prefer_last_group and match.lastindex:
+            val = match.group(match.lastindex)
+            if val:
+                results.append(val)
+                continue
+        results.append(match.group(0))
+    return results
+
+
+def replace_match_text(
+    text: str,
+    match: str,
+    replacement: str,
+    case_insensitive: bool = False,
+) -> tuple[str, int]:
+    """
+    Replaces literal occurrences of `match` in `text`, falling back to
+    case-insensitive literal matching when `case_insensitive=True`.
+    """
+    if not text or not match:
+        return text, 0
+    if match in text:
+        count = text.count(match)
+        return text.replace(match, replacement), count
+    if case_insensitive:
+        pattern = re.compile(re.escape(match), re.IGNORECASE)
+        return pattern.subn(lambda _: replacement, text)
+    return text, 0
+
+
 __all__ = [
     "measure_execution_time",
     "find_regex_matches",
@@ -105,4 +147,6 @@ __all__ = [
     "normalize_output",
     "truncate_output",
     "mask_string",
+    "extract_pattern_matches",
+    "replace_match_text",
 ]
